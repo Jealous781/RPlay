@@ -31,12 +31,17 @@
 
   const STICK_RADIUS = 48;
 
+  let portrait = $state(false);
+
   // With the rails open the clusters stay clear of them; collapsed, they spread
-  // out to the screen edges for a wider, more natural grip.
+  // out to the screen edges. Portrait never has room for side rails, so it
+  // always uses the edge layout.
   const padInsets = $derived(
-    railsOpen
-      ? 'padding-left: calc(env(safe-area-inset-left, 0px) + 6rem); padding-right: calc(env(safe-area-inset-right, 0px) + 6rem);'
-      : 'padding-left: calc(env(safe-area-inset-left, 0px) + 0.75rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.75rem);',
+    `padding-top: calc(env(safe-area-inset-top, 0px) + 0.75rem); padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem); ${
+      railsOpen && !portrait
+        ? 'padding-left: calc(env(safe-area-inset-left, 0px) + 6rem); padding-right: calc(env(safe-area-inset-right, 0px) + 6rem);'
+        : 'padding-left: calc(env(safe-area-inset-left, 0px) + 0.75rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.75rem);'
+    }`,
   );
 
   const idleStick = (): StickState => ({
@@ -127,6 +132,16 @@
       touchpadChromeVisible = false;
     }, 2000);
     return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    const media = window.matchMedia('(orientation: portrait)');
+    const sync = (): void => {
+      portrait = media.matches;
+    };
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
   });
 
   function floatToInt16(val: number): number {
@@ -315,7 +330,7 @@
 </script>
 
 <div
-  class="pointer-events-none fixed inset-0 z-[25] flex flex-col justify-between py-3 sm:py-4 select-none touch-none"
+  class="pointer-events-none fixed inset-0 z-[25] flex flex-col justify-between select-none touch-none"
   style="opacity: {touchPadPrefs.opacity}; transition: padding 200ms ease; {padInsets}"
   aria-label="Virtual DualSense overlay"
 >
@@ -368,14 +383,16 @@
 
     <!-- Share & Options: below the HUD, which owns the very top centre. -->
     <div
-      class="pointer-events-auto flex items-center gap-3"
+      class="pointer-events-auto flex items-center {portrait ? 'gap-2' : 'gap-3'}"
       style="transform: scale({touchPadPrefs.scale}); transform-origin: center top; margin-top: {hudVisible
         ? '48px'
         : '0'};"
     >
       <button
         type="button"
-        class="h-8 rounded-full border px-3 text-[10px] font-semibold tracking-wider uppercase backdrop-blur-sm transition {isMaskActive(
+        class="h-8 rounded-full border {portrait
+          ? 'px-2 text-[9px]'
+          : 'px-3 text-[10px]'} font-semibold tracking-wider uppercase backdrop-blur-sm transition {isMaskActive(
           PSButton.Share
         )
           ? 'border-cyan-400 bg-cyan-500/35 text-white'
@@ -388,7 +405,9 @@
       </button>
       <button
         type="button"
-        class="h-8 rounded-full border px-3 text-[10px] font-semibold tracking-wider uppercase backdrop-blur-sm transition {isMaskActive(
+        class="h-8 rounded-full border {portrait
+          ? 'px-2 text-[9px]'
+          : 'px-3 text-[10px]'} font-semibold tracking-wider uppercase backdrop-blur-sm transition {isMaskActive(
           PSButton.Options
         )
           ? 'border-cyan-400 bg-cyan-500/35 text-white'
@@ -453,7 +472,7 @@
       bind:this={touchpadEl}
       role="application"
       aria-label="PlayStation Touchpad"
-      class="relative h-full w-full max-w-2xl touch-none select-none overflow-hidden"
+      class="relative h-full w-full max-w-2xl touch-none select-none overflow-hidden max-h-96"
       onpointerdown={handleTouchpadDown}
       onpointermove={handleTouchpadMove}
       onpointerup={handleTouchpadUp}
@@ -485,7 +504,7 @@
   <div class="flex items-end justify-between gap-2 pb-1">
     <!-- Left Cluster -->
     <div
-      class="flex items-end gap-3 lg:gap-5"
+      class="flex items-end gap-3 lg:gap-5 {portrait ? 'flex-col' : ''}"
       style="transform: scale({touchPadPrefs.scale}); transform-origin: left bottom;"
     >
       <!-- D-Pad: one glide surface; diagonals come from holding two directions. -->
@@ -589,7 +608,7 @@
 
     <!-- Right Cluster -->
     <div
-      class="flex items-end gap-3 lg:gap-5"
+      class="flex items-end gap-3 lg:gap-5 {portrait ? 'flex-col-reverse' : ''}"
       style="transform: scale({touchPadPrefs.scale}); transform-origin: right bottom;"
     >
       <!-- Right Analog Stick (floating) -->

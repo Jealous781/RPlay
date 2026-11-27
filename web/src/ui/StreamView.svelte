@@ -46,7 +46,6 @@
   const TOUCHPAD_STORAGE_KEY = 'rplay_screen_touchpad_v1';
   const MOTION_STORAGE_KEY = 'rplay_device_motion_v1';
   const VIRTUAL_PAD_STORAGE_KEY = 'rplay_virtual_pad_v1';
-  const ROTATE_HINT_STORAGE_KEY = 'rplay_rotate_hint_v1';
   const RAILS_OPEN_STORAGE_KEY = 'rplay_rails_open_v1';
 
   const touchDevice = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
@@ -123,7 +122,6 @@
   let motionActive = $state(false);
   let isFullscreen = $state(false);
   let portrait = $state(false);
-  let rotateHintDismissed = $state(false);
 
   // Console → server statistics relayed over the control channel.
   let consoleStats = $state<ConsoleStreamStats | null>(null);
@@ -144,6 +142,10 @@
   );
   // Nothing is playing, so stream controls must stay out of the way.
   const sessionBlocked = $derived(sessionOver || streamState === 'busy');
+
+  // Portrait has no room for both: the rails (chrome) and the pad share the
+  // edges, so whichever was opened last owns the screen.
+  const padVisible = $derived(showVirtualPad && !(portrait && railsOpen));
 
   let activeSession: StreamSession | null = null;
   let micErrorTimer: ReturnType<typeof setTimeout> | null = null;
@@ -355,7 +357,7 @@
     };
   });
 
-  // The stream layout is landscape-first; nudge portrait phones to rotate.
+  // Kept in sync so enabling the pad in portrait can clear the rails away.
   $effect(() => {
     if (typeof window === 'undefined' || !touchDevice) return;
     const media = window.matchMedia('(orientation: portrait)');
@@ -363,23 +365,9 @@
       portrait = media.matches;
     };
     sync();
-    try {
-      rotateHintDismissed = localStorage.getItem(ROTATE_HINT_STORAGE_KEY) === '1';
-    } catch {
-      // Ignore storage restrictions
-    }
     media.addEventListener('change', sync);
     return () => media.removeEventListener('change', sync);
   });
-
-  function dismissRotateHint(): void {
-    rotateHintDismissed = true;
-    try {
-      localStorage.setItem(ROTATE_HINT_STORAGE_KEY, '1');
-    } catch {
-      // Ignore storage restrictions
-    }
-  }
 
   function handleToggleScreenTouchpad(): void {
     const next = !screenTouchpad;
@@ -387,6 +375,8 @@
     if (next) {
       showVirtualPad = false;
       touchpadHintKey += 1;
+      // Portrait: switching to a controller gets the rails out of the way.
+      if (portrait) setRailsOpen(false);
     }
   }
 
@@ -397,6 +387,14 @@
     } catch {
       // Ignore storage restrictions
     }
+  }
+
+  // In portrait the rails hide the pad, so PAD always brings it back and
+  // dismisses the rails.
+  function handleToggleVirtualPad(): void {
+    const next = portrait ? !padVisible : !showVirtualPad;
+    setVirtualPad(next);
+    if (next && portrait) setRailsOpen(false);
   }
 
   async function handleToggleMicMute(): Promise<void> {
@@ -596,23 +594,6 @@
     </div>
   {/if}
 
-  <!-- Landscape-first: nudge portrait phones to rotate -->
-  {#if mediaUnlocked && portrait && !rotateHintDismissed}
-    <div class="pointer-events-none fixed inset-x-0 top-14 z-30 flex justify-center px-4 safe-pt">
-      <div class="pointer-events-auto flex items-center gap-3 rounded-full border border-cyan-400/40 bg-slate-950/85 px-3.5 py-1.5 text-xs font-semibold text-cyan-100 shadow-lg backdrop-blur-md">
-        <span>Rotate your device for full-width controls</span>
-        <button
-          type="button"
-          onclick={dismissRotateHint}
-          aria-label="Dismiss rotate hint"
-          class="rounded px-1 text-slate-300 hover:text-white"
-        >
-          ✕
-        </button>
-      </div>
-    </div>
-  {/if}
-
   <!-- Console Login PIN: the console profile is passcode-protected and waits for it -->
   {#if pinPrompt && !sessionBlocked}
     <div
@@ -770,7 +751,11 @@
 
   <!-- Collapsible Telemetry HUD -->
   {#if showHud}
-    <div class="pointer-events-none fixed inset-x-0 top-2 z-10 flex justify-center px-20 safe-pt">
+    <div
+      class="pointer-events-none fixed inset-x-0 {portrait
+        ? 'top-28'
+        : 'top-2'} z-10 flex justify-center px-20 safe-pt"
+    >
       <div
         class="pointer-events-none flex flex-wrap items-center gap-2 rounded-full border border-white/15 bg-slate-950/75 px-3.5 py-1 text-[11px] text-slate-200 shadow-lg backdrop-blur-md"
       >
@@ -831,15 +816,15 @@
   {/if}
 
   <!-- Toggleable Full Virtual DualSense -->
-  {#if showVirtualPad}
-    <VirtualDualSense {inputManager} hudVisible={showHud} {railsOpen} />
+  {#if padVisible}
+    <VirtualDualSense {inputManager} hudVisible={showHud && !portrait} {railsOpen} />
   {/if}
 
   <!-- Backbone Landscape Pillarbox Side Rails -->
   <PillarboxControls
     {inputManager}
     visible={railsOpen}
-    {showVirtualPad}
+    showVirtualPad={padVisible}
     {screenTouchpad}
     {showHud}
     {fitMode}
@@ -849,7 +834,7 @@
     {motionAvailable}
     {motionActive}
     onToggleRails={() => setRailsOpen(!railsOpen)}
-    onToggleVirtualPad={() => setVirtualPad(!showVirtualPad)}
+    onToggleVirtualPad={handleToggleVirtualPad}
     onToggleScreenTouchpad={handleToggleScreenTouchpad}
     onToggleHud={() => (showHud = !showHud)}
     onToggleFitMode={() => (fitMode = fitMode === 'fit' ? 'fill' : 'fit')}

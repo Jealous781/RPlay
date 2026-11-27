@@ -28,7 +28,7 @@ RPlay bridges your local PS4/PS5 directly to any modern browser over a **zero-tr
   - **Nintendo (Switch Pro / Joy-Con):** Automatic VID `0x057e` detection and positional vs. labeled face-button swap toggle.
   - **DInput & Generic Pads:** Built-in `SDL_GameControllerDB` parser, VID/PID matching (Chromium & Firefox ID formats), radial deadzones, response curves (`linear`, `precise`, `aggressive`), and an interactive browser remapper.
   - **Sony DualSense / DS4 & Switch Pro WebHID:** Opt-in Desktop Chromium WebHID drivers for native 2-point touchpad, 6-axis IMU, PS/MicMute capture, rumble, DualSense lightbar, and adaptive trigger reports.
-  - **Controller-Free Touch Fallback:** Toggleable full on-screen `VirtualDualSense` overlay with floating sticks, a glide D-pad, analog triggers and a central touchpad.
+  - **Controller-Free Touch Fallback:** Toggleable full on-screen `VirtualDualSense` overlay with floating sticks, a glide D-pad, analog triggers and a central touchpad, laid out side-by-side in landscape and stacked in portrait.
 - **Mock Console Mode (`--mock`):** Built-in deterministic mock PS5 emitting a 30 fps H.264 bitstream, silent 20 ms Opus frames, and `L2+R2` rumble feedback for testing without a physical console.
 
 ---
@@ -172,7 +172,7 @@ Because short presses of Backbone's Capture or orange Home button open the Backb
 | **`Capture` (long hold `>= 0.85s`)** | **Share / Create** | Held until release |
 | **`Options` + `Capture`** | **PS Home (Fallback)** | Suppresses Options/Share while chord is held |
 | **Full-Screen Virtual Touchpad (`TOUCH`)** | **2-Finger `1920×943` Touchpad + Click** | Default ON on mobile touchscreens: 1/2-finger swipe, tap = positional click, double-tap & hold = held click |
-| **Left/Right Pillarbox Rails** | **PS**, **Create**, **TOUCH**, **PAD**, **Mic Mute**, **HUD**, **Fit 16:9 / Fill**, **Fullscreen**, **Gyro**, **Sleep** | Compact corner cards that leave the screen middle free; collapse to a small edge tab (or automatically during controller play); the open/closed state is remembered |
+| **Left/Right Pillarbox Rails** | **PS**, **Create**, **TOUCH**, **PAD**, **Mic Mute**, **HUD**, **Fit 16:9 / Fill**, **Fullscreen**, **Gyro**, **Sleep** | Compact corner cards that leave the screen middle free; collapse to a small edge tab (or automatically during controller play); the state is remembered. In portrait the open rails take the pad's place, and closing them brings the pad back |
 
 Chord mode can be toggled or customized per controller inside the **Controller Configuration** modal.
 
