@@ -30,7 +30,7 @@ Browser / PWA                                RPlay Go Server                    
      │                                              │                                         │
      │  [iOS app background / network drop]         │                                         │
      ├── WS close / ICE disconnected ──────────────►├─ zeroController() + 20s Grace Timer     │ (Session stays alive)
-     ├── reconnect / {type:"iceRestart", sdpOffer} ►├─ cancelGrace + reattach PeerConnection  │
+     ├── {type:"resume"} / {type:"iceRestart"} ────►├─ cancelGrace + ICE restart on same PC   │
      │                                              ├─ RequestKeyframe() ────────────────────►│ Fresh IDR
 ```
 
@@ -120,35 +120,70 @@ Used identically by Go ([internal/protocol/types.go](internal/protocol/types.go)
 
 | Method & Path | Purpose |
 | :--- | :--- |
-| `GET /api/health` | Returns server status, version, active engine (`chiaki-ng` or `mock`), and Tailscale detection/user identity. |
+| `GET /api/health` | Returns server status, version, active engine (`chiaki-ng` or `mock`), Tailscale detection/user identity, the license and source-code URL (AGPL §13), and `build`, a fingerprint of the served web app that open pages compare against to detect an upgrade. |
 | `GET /api/psn/account` | Returns the saved 8-byte Base64 PSN Account ID from `psn.json` (or falls back to any paired console record). |
 | `DELETE /api/psn/account` | Clears the saved PSN Account ID (`psn.json`). |
 | `GET /api/psn/login-url` | Returns Sony's official Remote Play OAuth authorize URL for PlayStation Sign-In. |
 | `POST /api/psn/exchange` | Exchanges Sony's redirect URL (`code=`) server-side for the 8-byte Base64 PSN Account ID, saves it (`0600`), and discards OAuth tokens immediately. |
 | `POST /api/psn/lookup` | Looks up a public PSN Online ID (`psn.flipscreen.games`), validates/encodes the 8-byte Base64 ID, and saves it (`0600`). |
-| `GET /api/consoles` | Lists persisted console records from `consoles.json`. |
-| `POST /api/consoles/discover` | Runs a 3s LAN discovery scan, merges results into persistent storage (preserving registration keys), and returns the updated list. |
+| `GET /api/consoles` | Lists console records from `consoles.json` (without pairing keys), with each console's live power state laid over the stored record. |
+| `POST /api/consoles/discover` | Runs a 3s discovery scan, merges results into persistent storage (preserving registration keys), and returns the updated list. |
 | `POST /api/consoles/manual` | Adds or updates a console manually by `{ name, host, type }`. |
-| `POST /api/consoles/register` | Pairs a console with `{ host, type, psnAccountId, pin, name? }` and stores hex-encoded `registKey` & `rpKey`. |
+| `POST /api/consoles/register` | Pairs a console with `{ host, type, psnAccountId, pin, name? }` and stores hex-encoded `registKey` & `rpKey` server-side. |
 | `DELETE /api/consoles/{id}` | Stops any active session for `{id}` and removes the console record. |
 | `POST /api/consoles/{id}/wake` | Sends a Wake-on-LAN / Remote Play wake packet using the stored registration key. |
+| `POST /api/consoles/{id}/awake` | Wakes the console if it is in rest mode and answers `{ status, woke }` once it reports ready. `504` if it does not wake within 75s. The browser calls this before opening a stream. |
+| `GET /api/sessions` | Lists live streaming sessions (`consoleId`, `state`, `attached`, `owner`, `startedAt`, `settings`) so the dashboard can show which consoles are in use. |
 | `GET /api/profiles` | Lists saved controller profiles from `profiles.json`. |
 | `PUT /api/profiles` | Atomically replaces saved controller profiles (`ControllerProfile[]`). |
 
 ### WebSocket Signaling (`GET /ws/session/{id}`)
 - **Client → Server:**
-  - `{"type":"start","settings":{...},"sdpOffer":"..."}`
+  - `{"type":"start","settings":{...},"sdpOffer":"...","sessionId":"...","takeover":true}` (`sessionId` and `takeover` optional)
+  - `{"type":"resume","sessionId":"..."}`
   - `{"type":"ice","candidate":{...}}`
-  - `{"type":"iceRestart","sdpOffer":"..."}`
+  - `{"type":"iceRestart","sdpOffer":"...","sessionId":"..."}`
   - `{"type":"stop"}`
 - **Server → Client:**
-  - `{"type":"answer","sdpAnswer":"...","sessionId":"..."}`
+  - `{"type":"answer","sdpAnswer":"...","sessionId":"...","resumed":true}`
   - `{"type":"ice","candidate":{...}}`
-  - `{"type":"status","state":"connecting"|"streaming"|"grace"|"ended"|"error","message":"..."}`
+  - `{"type":"reset"}`
+  - `{"type":"status","state":"connecting"|"streaming"|"grace"|"busy"|"superseded"|"ended"|"error","message":"..."}`
+
+### Session Ownership & Reconnection ([internal/webrtc/peer.go](../internal/webrtc/peer.go))
+
+One Remote Play session exists per console. Two identifiers keep its pieces apart:
+
+- The **signaling connection** (one per WebSocket) is the session's current owner. It changes whenever the browser reconnects its WebSocket.
+- The **PeerConnection generation** identifies the WebRTC attachment. Media and DataChannel callbacks belong to a generation, not to a WebSocket, so they keep working when the owner changes.
+
+The `sessionId` in the answer is the owner's resume credential; it is never listed by `GET /api/sessions`.
+
+| Situation | Client sends | Server does |
+| :--- | :--- | :--- |
+| WebSocket dropped, media still flowing | `resume` | Adopts the new socket as owner, cancels the grace timer. No renegotiation. |
+| WebSocket and media dropped | `resume`, then `iceRestart` with `sessionId` | True ICE restart on the existing PeerConnection; DataChannels survive. |
+| Server PeerConnection already closed or failed | `iceRestart` | Replies `reset`; the client rebuilds its PeerConnection and sends `start` with `sessionId`. |
+| Another device presses Play while the owner is attached | `start` | Replies `status: busy` with the owner's name. With `takeover: true` the old owner gets `status: superseded` and the session moves. |
+| Owner is gone (inside the grace period) | `start` | Attaches without asking. |
+| `start` asks for different stream settings | `start` | Ends the Remote Play session and starts a new one, since settings are fixed per session. |
+
+`busy` waits for the user. `superseded`, `ended` and `error` are terminal: the client tears down and does not reconnect. A superseded client's `iceRestart`, `start` or `stop` is refused, so two devices cannot pull a session back and forth.
+
+When the console ends a session (sleep, power-off, error), the engine session is stopped and joined on a separate goroutine so its threads and memory are released.
 
 ### Ordered `"control"` DataChannel (JSON)
-- **Client → Server:** `{"type":"keyframe"}`, `{"type":"sleep"}`, `{"type":"mic","enabled":true|false}`, `{"type":"ping","ts":123456}`
-- **Server → Client:** `{"type":"rumble","left":180,"right":120}`, `{"type":"adaptiveTrigger","side":"left"|"right","mode":...,"params":[...]}`, `{"type":"led","r":...,"g":...,"b":...}`, `{"type":"pong","ts":123456}`
+- **Client → Server:**
+  - `{"type":"keyframe"}`, `{"type":"sleep"}`, `{"type":"mic","enabled":true|false}`, `{"type":"ping","ts":123456}`
+  - `{"type":"loginPin","pin":"1234"}` answers a login PIN request.
+  - `{"type":"keyboard","action":"text","text":"..."}`, `{"type":"keyboard","action":"accept"|"reject"}` drive the console's open text field.
+- **Server → Client:**
+  - `{"type":"rumble","left":180,"right":120}`, `{"type":"adaptiveTrigger","side":"left"|"right","mode":...,"params":[...]}`, `{"type":"led","r":...,"g":...,"b":...}`, `{"type":"pong","ts":123456}`
+  - `{"type":"loginPinRequest","incorrect":false}`: the console profile is passcode-protected and the session waits for the PIN. `incorrect` is true when the last one was rejected.
+  - `{"type":"keyboard","event":"open"|"text"|"close","text":"..."}`: the console's text field, sent only for sessions started with `settings.keyboard`.
+  - `{"type":"stats","bitrateKbps":...,"packetLossPct":...,"framesLost":...,"framesRecovered":...,"rttMs":...}`: console → server stream statistics, once per second.
+
+An open PIN request or text field is remembered per session and replayed when a control channel opens, so a browser that connects or reconnects after the console asked still sees it.
 
 ### Ordered `"video"` DataChannel (Binary, Optional PS5 HEVC / HDR10)
 - **Server → Client:** Annex-B H.265/HDR10 frames split into <=16 KiB binary packets prefixed with a 12-byte little-endian header (`magic=0x52`, flags `[keyframe | hdr]`, `frameId`, `chunkIndex`, `chunkCount`, `timestampMs`) and decoded in browser hardware via WebCodecs `VideoDecoder`.
@@ -163,6 +198,26 @@ Used identically by Go ([internal/protocol/types.go](internal/protocol/types.go)
 - **Mode 1 — Host `tailscale serve` (Default):** `tailscale serve --bg http://127.0.0.1:8080` terminates HTTPS on `*.ts.net` using valid Let's Encrypt certificates and proxies requests over loopback to RPlay, injecting `Tailscale-User-*` identity headers. Pion binds host `0.0.0.0:41642/udp` + `41643/tcp` and advertises the auto-detected `100.x.x.x` Tailscale IP via `SetNAT1To1IPs([tailscaleIP], ICECandidateTypeHost)`.
 - **Mode 2 — Embedded `tsnet` (`--tsnet`):** RPlay embeds `tailscale.com/tsnet` ([internal/tailscale/tsnet.go](internal/tailscale/tsnet.go)), opens TLS `:443` (`ListenTLS`) and HTTP `:80` → HTTPS redirect, authenticates users cryptographically via `LocalClient.WhoIs` (stripping any client-supplied `Tailscale-User-*` headers), and injects `tsnetNode.ListenUDP(41642)` + `tsnetNode.ListenTCP(41643)` directly into Pion's `ICEUDPMux` and `ICETCPMux`.
 - **Direct Tailnet Routing:** Client devices on the same tailnet send WebRTC UDP/TCP media directly across Tailscale's encrypted WireGuard tunnel (or Tailscale DERP fallback) with no external STUN/TURN server required.
+
+### Console Presence & Wake ([internal/server/presence.go](../internal/server/presence.go))
+
+- **Live power state** is kept in memory and laid over API responses. `consoles.json` is only rewritten when something durable changes (a new console, a new address or name).
+- **Demand-driven probing.** Each `GET /api/consoles` starts a one-second discovery pass if the data is older than 4s, and waits for it if older than 20s. An idle server sends nothing.
+- **Unicast as well as broadcast.** Every stored console address is probed directly in addition to each local broadcast address, which finds consoles on other subnets and on container networks that drop broadcasts.
+- **Address changes follow the console.** Discovery results are matched by host ID first, so a console that gets a new IP keeps its pairing.
+- **Offline** is reported after a console misses two consecutive probes.
+- **Wake and wait.** `POST /api/consoles/{id}/awake` resends the wake packet every 5s and probes until the console reports ready, then allows a 2s settle. A console that discovery never sees is given 12s and then reported as `unknown` rather than failed, because Remote Play may still reach it.
+
+### Access Control & Request Guards
+
+RPlay has no login of its own; who may use it is decided per request, in this order:
+
+1. **Host allowlist** ([internal/server/guard.go](../internal/server/guard.go)). The `Host` header must be an IP literal, a single-label name, a private suffix (`*.ts.net`, `*.local`, `*.lan`, `*.home.arpa`, `*.internal`, `*.localhost`), the detected tailnet name, or an entry from `--allowed-hosts`. This stops DNS rebinding, where a hostile page points its own domain at `127.0.0.1` or a LAN address.
+2. **Cross-origin protection.** `POST`/`PUT`/`DELETE` requests go through Go's `http.CrossOriginProtection` (`Sec-Fetch-Site`, falling back to `Origin` versus `Host`). The WebSocket upgrade checks `Origin` against `Host`. `--allowed-origins` adds trusted origins for reverse proxies that rewrite `Host`.
+3. **Identity** ([internal/tailscale/tailscale.go](../internal/tailscale/tailscale.go)). The Tailscale login comes from `WhoIs` (`--tsnet`) or from Serve's loopback-only headers. Requests without one are rejected unless `--allow-anonymous` is set; it is implied only when no Tailscale is detected and `--listen` is loopback. Requests marked `Tailscale-Funnel-Request` are always rejected. `--allowed-users` narrows access to listed logins.
+4. **JSON bodies** must be sent as `Content-Type: application/json`, which a browser cannot do cross-site without a preflight.
+
+Console pairing keys (`registKey`, `rpKey`) are stored in `consoles.json` and never included in API responses. All responses carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'`, `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy: same-origin`.
 
 ### Network Port Summary
 

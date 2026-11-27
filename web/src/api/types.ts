@@ -11,8 +11,6 @@ export interface ConsoleRecord {
   status: ConsoleStatus;
   registered: boolean;
   psnAccountId?: string;
-  registKey?: string;
-  rpKey?: string;
   lastSeen?: string;
   createdAt?: string;
 }
@@ -67,6 +65,9 @@ export interface StreamSettings {
   bitrate: number; // kbps, 0 = auto
   codec: 'h264' | 'h265';
   hdr: boolean;
+  // Hand the console's text fields to this device's keyboard instead of the
+  // console's on-screen one. Fixed for the life of a session.
+  keyboard: boolean;
 }
 
 export interface TailscaleStatus {
@@ -82,7 +83,13 @@ export interface TailscaleStatus {
 export interface HealthResponse {
   ok: boolean;
   version: string;
+  // Fingerprint of the web app the server currently serves. If it differs from
+  // the one this page loaded with, the page is running stale code.
+  build?: string;
   engine: string;
+  license?: string;
+  // Where to get the source code of the running server (AGPL section 13).
+  sourceUrl?: string;
   tailscale: TailscaleStatus;
 }
 
@@ -103,31 +110,78 @@ export interface ControllerProfile {
 }
 
 // WebSocket signaling messages (/ws/session/{consoleId})
+//
+// `sessionId` comes from the server's answer and proves ownership of a session
+// when the client reconnects. `takeover` claims a console another device is using.
 export type SignalingClientMessage =
-  | { type: 'start'; settings: StreamSettings; sdpOffer: string }
+  | { type: 'start'; settings: StreamSettings; sdpOffer: string; sessionId?: string; takeover?: boolean }
+  | { type: 'resume'; sessionId: string }
   | { type: 'ice'; candidate: RTCIceCandidateInit }
-  | { type: 'iceRestart'; sdpOffer: string }
+  | { type: 'iceRestart'; sdpOffer: string; sessionId?: string }
   | { type: 'stop' };
 
-export type SessionStreamState = 'connecting' | 'streaming' | 'grace' | 'ended' | 'error';
+// 'waking': the console is being woken from rest mode before the stream starts.
+// 'busy': another device is streaming this console; the user may take over.
+// 'superseded': another device took this session over.
+export type SessionStreamState =
+  | 'waking'
+  | 'connecting'
+  | 'streaming'
+  | 'grace'
+  | 'busy'
+  | 'superseded'
+  | 'ended'
+  | 'error';
 
 export type SignalingServerMessage =
-  | { type: 'answer'; sdpAnswer: string; sessionId: string }
+  | { type: 'answer'; sdpAnswer: string; sessionId: string; resumed?: boolean }
   | { type: 'ice'; candidate: RTCIceCandidateInit }
+  // The server's peer connection is gone: rebuild ours and send `start` again.
+  | { type: 'reset' }
   | { type: 'status'; state: SessionStreamState; message?: string };
+
+// GET /api/sessions
+export interface SessionInfo {
+  consoleId: string;
+  state: 'connecting' | 'streaming' | 'reconnecting';
+  // False while the session waits out its grace period with no browser attached.
+  attached: boolean;
+  owner?: string;
+  startedAt: string;
+  settings: StreamSettings;
+}
 
 // Reliable "control" DataChannel JSON messages
 export type ControlClientMessage =
   | { type: 'keyframe' }
   | { type: 'sleep' }
   | { type: 'ping'; ts: number }
-  | { type: 'mic'; enabled: boolean };
+  | { type: 'mic'; enabled: boolean }
+  // Answers a loginPinRequest with the console profile's passcode.
+  | { type: 'loginPin'; pin: string }
+  // Drives the console's open text field.
+  | { type: 'keyboard'; action: 'text'; text: string }
+  | { type: 'keyboard'; action: 'accept' | 'reject' };
+
+// Console → server leg of the stream, which the browser's own WebRTC stats cannot see.
+export interface ConsoleStreamStats {
+  bitrateKbps: number;
+  packetLossPct: number;
+  framesLost: number;
+  framesRecovered: number;
+  rttMs: number;
+}
 
 export type ControlServerMessage =
   | { type: 'rumble'; left: number; right: number }
   | { type: 'adaptiveTrigger'; side: 'left' | 'right'; mode: number; params: number[] }
   | { type: 'led'; r: number; g: number; b: number }
-  | { type: 'pong'; ts: number };
+  | { type: 'pong'; ts: number }
+  // The console profile is passcode-protected; `incorrect` means the last PIN was rejected.
+  | { type: 'loginPinRequest'; incorrect: boolean }
+  // The console opened, changed or closed a text field (only with settings.keyboard).
+  | { type: 'keyboard'; event: 'open' | 'text' | 'close'; text: string }
+  | ({ type: 'stats' } & ConsoleStreamStats);
 
 export interface StreamStats {
   fps: number;

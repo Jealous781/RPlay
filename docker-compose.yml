@@ -15,8 +15,14 @@ services:
       RPLAY_LISTEN: "127.0.0.1:8080"
       # Persistent config directory inside container (/data/consoles.json, /data/profiles.json).
       RPLAY_DATA_DIR: "/data"
-      # Optional comma-separated Tailscale user logins allowed to access RPlay (empty = allow tailnet).
+      # Optional comma-separated Tailscale user logins allowed to access RPlay
+      # (empty = any identified user on the tailnet).
       # RPLAY_ALLOWED_USERS: "user@example.com"
+      # Serve requests that carry no Tailscale identity (LAN-only use, tagged devices). Off by default.
+      # RPLAY_ALLOW_ANONYMOUS: "false"
+      # Extra hostnames / browser origins when RPlay sits behind your own reverse proxy.
+      # RPLAY_ALLOWED_HOSTS: "rplay.example.com"
+      # RPLAY_ALLOWED_ORIGINS: "https://rplay.example.com"
       # Optional explicit Tailscale 100.x IP to advertise in WebRTC ICE candidates.
       # RPLAY_TAILSCALE_IP: "100.x.y.z"
       # Optional fixed WebRTC ICE UDP/TCP mux ports.

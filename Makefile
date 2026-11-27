@@ -1,5 +1,11 @@
 .PHONY: all chiaki web build build-mock test docker clean
 
+# Version shown in the UI and by `rplay --version`.
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# Where users of your server can get this build's source (AGPL section 13).
+SOURCE_URL ?=
+GO_LDFLAGS := -X main.version=$(VERSION) -X main.sourceURL=$(SOURCE_URL)
+
 CHIAKI_SRC := third_party/chiaki-ng
 CHIAKI_BUILD := build/chiaki
 CHIAKI_STAGE := $(CHIAKI_BUILD)/stage-lib
@@ -32,11 +38,11 @@ web:
 
 build: chiaki web
 	mkdir -p bin
-	CGO_ENABLED=1 go build -tags chiaki -o bin/rplay ./cmd/rplay
+	CGO_ENABLED=1 go build -tags chiaki -ldflags "$(GO_LDFLAGS)" -o bin/rplay ./cmd/rplay
 
 build-mock: web
 	mkdir -p bin
-	go build -o bin/rplay-mock ./cmd/rplay
+	go build -ldflags "$(GO_LDFLAGS)" -o bin/rplay-mock ./cmd/rplay
 
 test:
 	go vet ./cmd/... ./internal/... ./web/...
@@ -46,7 +52,7 @@ test:
 	fi
 
 docker:
-	docker build -t rplay:latest .
+	docker build --build-arg VERSION=$(VERSION) --build-arg SOURCE_URL=$(SOURCE_URL) -t rplay:latest .
 
 clean:
 	rm -rf bin build web/dist

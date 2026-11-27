@@ -37,6 +37,15 @@ type ConsoleRecord struct {
 	CreatedAt    time.Time     `json:"createdAt,omitempty"`
 }
 
+// Public returns a copy that is safe to send to API clients. The pairing keys
+// let anyone holding them start a Remote Play session, and the browser never
+// needs them, so they stay on the server.
+func (c ConsoleRecord) Public() ConsoleRecord {
+	c.RegistKey = ""
+	c.RPKey = ""
+	return c
+}
+
 // DiscoveredConsole is a live LAN discovery response.
 type DiscoveredConsole struct {
 	Name      string        `json:"name"`
@@ -104,6 +113,23 @@ type StreamSettings struct {
 	Bitrate    int    `json:"bitrate"`    // kbps, 0 = auto
 	Codec      string `json:"codec"`      // "h264" (default) | "h265"
 	HDR        bool   `json:"hdr"`
+	// Keyboard asks the console to hand text entry to the client instead of
+	// showing its own on-screen keyboard.
+	Keyboard bool `json:"keyboard,omitempty"`
+}
+
+// SessionInfo describes a live streaming session for display. It deliberately
+// omits the session ID, which the owning client uses to resume.
+type SessionInfo struct {
+	ConsoleID string `json:"consoleId"`
+	// State is "connecting", "streaming" or "reconnecting" (inside the grace period).
+	State string `json:"state"`
+	// Attached reports whether a browser currently owns the session. A detached
+	// session is waiting out its grace period and can be picked up by anyone.
+	Attached  bool           `json:"attached"`
+	Owner     string         `json:"owner,omitempty"`
+	StartedAt time.Time      `json:"startedAt"`
+	Settings  StreamSettings `json:"settings"`
 }
 
 // TailscaleStatus reports Tailscale Serve / tailnet detection and user identity.
@@ -119,39 +145,47 @@ type TailscaleStatus struct {
 
 // HealthResponse is returned by GET /api/health.
 type HealthResponse struct {
-	OK        bool            `json:"ok"`
-	Version   string          `json:"version"`
-	Engine    string          `json:"engine"`
+	OK      bool   `json:"ok"`
+	Version string `json:"version"`
+	// Build identifies the web app bundle this server serves. A browser that
+	// loaded a different one is running stale code and should reload.
+	Build  string `json:"build,omitempty"`
+	Engine string `json:"engine"`
+	// License and SourceURL tell network users which license covers the server
+	// and where to get the source of the running build (AGPL section 13).
+	License   string          `json:"license"`
+	SourceURL string          `json:"sourceUrl,omitempty"`
 	Tailscale TailscaleStatus `json:"tailscale"`
 }
 
 // ControllerProfile stores per-controller remapping, chords, and tuning.
 type ControllerProfile struct {
-	ID                 string            `json:"id"`
-	Name               string            `json:"name"`
-	Kind               string            `json:"kind"` // "backbone" | "mfi" | "xinput" | "sony" | "nintendo" | "dinput"
-	NintendoSwap       bool              `json:"nintendoSwap"`
-	DeadzoneLeft       float64           `json:"deadzoneLeft"`
-	DeadzoneRight      float64           `json:"deadzoneRight"`
-	ResponseCurve      string            `json:"responseCurve"` // "linear" | "precise" | "aggressive"
-	BackboneChordMode  bool              `json:"backboneChordMode"`
-	ButtonMap          map[string]uint32 `json:"buttonMap,omitempty"`
-	UpdatedAt          time.Time         `json:"updatedAt,omitempty"`
+	ID                string            `json:"id"`
+	Name              string            `json:"name"`
+	Kind              string            `json:"kind"` // "backbone" | "mfi" | "xinput" | "sony" | "nintendo" | "dinput"
+	NintendoSwap      bool              `json:"nintendoSwap"`
+	DeadzoneLeft      float64           `json:"deadzoneLeft"`
+	DeadzoneRight     float64           `json:"deadzoneRight"`
+	ResponseCurve     string            `json:"responseCurve"` // "linear" | "precise" | "aggressive"
+	BackboneChordMode bool              `json:"backboneChordMode"`
+	ButtonMap         map[string]uint32 `json:"buttonMap,omitempty"`
+	UpdatedAt         time.Time         `json:"updatedAt,omitempty"`
 }
 
 // Canonical 42-byte Little-Endian Binary Input Frame Constants & Layout:
 //
 // Byte offsets (identical in Go internal/protocol and TypeScript web/src/input/canonical.ts):
-//   [0]     version   (uint8 = 1)
-//   [1]     flags     (uint8: bit 0 = FlagHasTouch, bit 1 = FlagHasIMU)
-//   [2..3]  seq       (uint16 LE)
-//   [4..7]  buttons   (uint32 LE bitmask)
-//   [8..15] lx, ly, rx, ry (4x int16 LE, range -32768..32767; Y down is positive or normalized consistently)
-//   [16..17] l2, r2   (2x uint8, range 0..255)
-//   [18..23] touch0:  id (uint8), active (uint8: 0|1), x (uint16 LE, 0..1920), y (uint16 LE, 0..943)
-//   [24..29] touch1:  id (uint8), active (uint8: 0|1), x (uint16 LE, 0..1920), y (uint16 LE, 0..943)
-//   [30..35] gyroX, gyroY, gyroZ    (3x int16 LE)
-//   [36..41] accelX, accelY, accelZ (3x int16 LE)
+//
+//	[0]     version   (uint8 = 1)
+//	[1]     flags     (uint8: bit 0 = FlagHasTouch, bit 1 = FlagHasIMU)
+//	[2..3]  seq       (uint16 LE)
+//	[4..7]  buttons   (uint32 LE bitmask)
+//	[8..15] lx, ly, rx, ry (4x int16 LE, range -32768..32767; Y down is positive or normalized consistently)
+//	[16..17] l2, r2   (2x uint8, range 0..255)
+//	[18..23] touch0:  id (uint8), active (uint8: 0|1), x (uint16 LE, 0..1920), y (uint16 LE, 0..943)
+//	[24..29] touch1:  id (uint8), active (uint8: 0|1), x (uint16 LE, 0..1920), y (uint16 LE, 0..943)
+//	[30..35] gyroX, gyroY, gyroZ    (3x int16 LE)
+//	[36..41] accelX, accelY, accelZ (3x int16 LE)
 const (
 	InputFrameVersion uint8 = 1
 	InputFrameSize          = 42
@@ -165,25 +199,25 @@ const (
 
 // PlayStation canonical button bitmask bits (uint32).
 const (
-	ButtonCross    uint32 = 1 << 0
-	ButtonCircle   uint32 = 1 << 1
-	ButtonSquare   uint32 = 1 << 2
-	ButtonTriangle uint32 = 1 << 3
-	ButtonDpadUp   uint32 = 1 << 4
-	ButtonDpadDown uint32 = 1 << 5
-	ButtonDpadLeft uint32 = 1 << 6
+	ButtonCross     uint32 = 1 << 0
+	ButtonCircle    uint32 = 1 << 1
+	ButtonSquare    uint32 = 1 << 2
+	ButtonTriangle  uint32 = 1 << 3
+	ButtonDpadUp    uint32 = 1 << 4
+	ButtonDpadDown  uint32 = 1 << 5
+	ButtonDpadLeft  uint32 = 1 << 6
 	ButtonDpadRight uint32 = 1 << 7
-	ButtonL1       uint32 = 1 << 8
-	ButtonR1       uint32 = 1 << 9
-	ButtonL2       uint32 = 1 << 10
-	ButtonR2       uint32 = 1 << 11
-	ButtonL3       uint32 = 1 << 12
-	ButtonR3       uint32 = 1 << 13
-	ButtonOptions  uint32 = 1 << 14
-	ButtonShare    uint32 = 1 << 15
-	ButtonPS       uint32 = 1 << 16
-	ButtonTouchpad uint32 = 1 << 17
-	ButtonMicMute  uint32 = 1 << 18
+	ButtonL1        uint32 = 1 << 8
+	ButtonR1        uint32 = 1 << 9
+	ButtonL2        uint32 = 1 << 10
+	ButtonR2        uint32 = 1 << 11
+	ButtonL3        uint32 = 1 << 12
+	ButtonR3        uint32 = 1 << 13
+	ButtonOptions   uint32 = 1 << 14
+	ButtonShare     uint32 = 1 << 15
+	ButtonPS        uint32 = 1 << 16
+	ButtonTouchpad  uint32 = 1 << 17
+	ButtonMicMute   uint32 = 1 << 18
 )
 
 // TouchPoint represents a single DualShock4 / DualSense touchpad finger contact.

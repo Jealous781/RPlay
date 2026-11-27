@@ -45,6 +45,13 @@ const GRACE_WINDOW_MS = 20_000;
 const STATS_INTERVAL_MS = 1_000;
 const RECONNECT_INITIAL_DELAY_MS = 500;
 const RECONNECT_MAX_DELAY_MS = 3_000;
+// ICE needs a moment to check candidates; restarting it again sooner only resets that work.
+const ICE_RESTART_MIN_INTERVAL_MS = 3_000;
+// How often one interruption may rebuild the peer connection before giving up.
+const MAX_PEER_REBUILDS = 3;
+// A console that is already on answers the wake check within about a second.
+// Only tell the user it is waking once the wait is clearly longer than that.
+const WAKING_NOTICE_DELAY_MS = 1_500;
 
 export class StreamSession {
   private readonly consoleId: string;
@@ -69,9 +76,18 @@ export class StreamSession {
 
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private wakeAbort: AbortController | null = null;
 
   private stopped = false;
-  private startedSession = false;
+  // Issued by the server in its answer. Presenting it on a new WebSocket proves
+  // this client owns the session, so the server keeps its peer connection.
+  private sessionId: string | null = null;
+  private takeover = false;
+  // True while the server reported "busy" and the user has not decided yet.
+  private awaitingUser = false;
+  private iceRestartInFlight = false;
+  private lastIceRestartAt = 0;
+  private peerRebuilds = 0;
   private hasRemoteDescription = false;
   private pendingIceCandidates: RTCIceCandidateInit[] = [];
   private graceStartedAt: number | null = null;
@@ -87,6 +103,8 @@ export class StreamSession {
     if (this.stopped) return;
     if (document.visibilityState === 'visible') {
       void this.acquireWakeLock();
+      // iOS can leave the element paused after the app was in the background.
+      void this.videoEl.play().catch(() => {});
       void this.ensureConnected();
     }
   };
@@ -110,7 +128,69 @@ export class StreamSession {
 
     this.setupPeerConnection();
     this.startStatsLoop();
-    this.connectWebSocket(false);
+    await this.wakeConsole();
+    if (this.stopped) return;
+    this.connectWebSocket();
+  }
+
+  /**
+   * Asks the server to wake the console from rest mode if needed and waits until
+   * it can accept a session. Only a console that refuses to wake, or a server
+   * that refuses this client, stops the session here; any other failure is left
+   * for signaling to report, since streaming may still work.
+   */
+  private async wakeConsole(): Promise<void> {
+    const controller = new AbortController();
+    this.wakeAbort = controller;
+    let announced = false;
+    const notice = setTimeout(() => {
+      if (!this.stopped) {
+        announced = true;
+        this.callbacks.onStatus?.('waking');
+      }
+    }, WAKING_NOTICE_DELAY_MS);
+
+    try {
+      const res = await fetch(`/api/consoles/${encodeURIComponent(this.consoleId)}/awake`, {
+        method: 'POST',
+        signal: controller.signal,
+      });
+      if (res.status === 504 || res.status === 403) {
+        let message = res.status === 504 ? 'The console did not wake up' : 'Access denied';
+        try {
+          const body = (await res.json()) as { error?: unknown };
+          if (typeof body.error === 'string' && body.error) {
+            message = body.error;
+          }
+        } catch {
+          // Keep the generic message.
+        }
+        this.finish('error', message);
+        return;
+      }
+    } catch {
+      // Aborted by stop(), or the server is unreachable; signaling handles the latter.
+    } finally {
+      clearTimeout(notice);
+      this.wakeAbort = null;
+    }
+
+    if (announced && !this.stopped) {
+      this.callbacks.onStatus?.('connecting');
+    }
+  }
+
+  /** Claims a console that reported "busy" because another device is streaming it. */
+  takeOver(): void {
+    if (this.stopped) return;
+    this.takeover = true;
+    this.awaitingUser = false;
+    this.callbacks.onStatus?.('connecting');
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      void this.sendStartOffer();
+    } else {
+      this.connectWebSocket();
+    }
   }
 
   unlockMedia(): void {
@@ -225,6 +305,22 @@ export class StreamSession {
 
   stop(): void {
     if (this.stopped) return;
+    this.teardown(true);
+    this.callbacks.onStatus?.('ended');
+  }
+
+  /**
+   * Ends the session locally and reports why. Used when the server says the
+   * session is over, or when this client hits an error it cannot recover from
+   * (`notifyServer`), so no reconnect attempt can follow a terminal state.
+   */
+  private finish(state: SessionStreamState, message?: string, notifyServer = false): void {
+    if (this.stopped) return;
+    this.teardown(notifyServer);
+    this.callbacks.onStatus?.(state, message);
+  }
+
+  private teardown(notifyServer: boolean): void {
     this.stopped = true;
 
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
@@ -237,8 +333,12 @@ export class StreamSession {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.wakeAbort?.abort();
+    this.wakeAbort = null;
 
-    this.sendSignaling({ type: 'stop' });
+    if (notifyServer) {
+      this.sendSignaling({ type: 'stop' });
+    }
 
     if (this.ws) {
       this.ws.onopen = null;
@@ -253,6 +353,23 @@ export class StreamSession {
 
     this.micCapturer?.stop();
     this.micCapturer = null;
+
+    this.closePeerConnection();
+
+    if (this.wakeLock && !this.wakeLock.released) {
+      void this.wakeLock.release().catch(() => {});
+    }
+    this.wakeLock = null;
+
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+    }
+
+    this.videoEl.srcObject = null;
+  }
+
+  private closePeerConnection(): void {
     this.hevcRenderer?.stop();
     this.hevcRenderer = null;
 
@@ -269,23 +386,11 @@ export class StreamSession {
       this.pc.ontrack = null;
       this.pc.onicecandidate = null;
       this.pc.oniceconnectionstatechange = null;
+      this.pc.onconnectionstatechange = null;
       this.pc.close();
       this.pc = null;
     }
-
-    if (this.wakeLock && !this.wakeLock.released) {
-      void this.wakeLock.release().catch(() => {});
-    }
-    this.wakeLock = null;
-
-    if (this.audioCtx) {
-      void this.audioCtx.close().catch(() => {});
-      this.audioCtx = null;
-    }
-
     this.fallbackStream = null;
-    this.videoEl.srcObject = null;
-    this.callbacks.onStatus?.('ended');
   }
 
   private setupPeerConnection(): void {
@@ -337,7 +442,7 @@ export class StreamSession {
         this.hevcRenderer = new HevcVideoRenderer(this.canvasEl, {
           hdr: this.settings.hdr,
           onRequestKeyframe: () => this.requestKeyframe(),
-          onError: (msg) => this.callbacks.onStatus?.('error', msg),
+          onError: (msg) => this.finish('error', msg, true),
         });
       }
       const videoDc = pc.createDataChannel('video', {
@@ -404,19 +509,31 @@ export class StreamSession {
     };
 
     pc.oniceconnectionstatechange = () => {
-      if (this.stopped || !this.pc) return;
-      const state = this.pc.iceConnectionState;
+      if (this.stopped || this.pc !== pc) return;
+      const state = pc.iceConnectionState;
 
       if (state === 'connected' || state === 'completed') {
-        this.graceStartedAt = null;
+        this.peerRebuilds = 0;
         this.reconnectAttempts = 0;
+        if (this.graceStartedAt !== null) {
+          // The server only reports "streaming" if it noticed the interruption too.
+          this.graceStartedAt = null;
+          this.callbacks.onStatus?.('streaming');
+        }
       } else if (state === 'disconnected' || state === 'failed') {
+        this.markGraceAndRecover();
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (this.stopped || this.pc !== pc) return;
+      if (pc.connectionState === 'failed') {
         this.markGraceAndRecover();
       }
     };
   }
 
-  private connectWebSocket(isIceRestart: boolean): void {
+  private connectWebSocket(): void {
     if (this.stopped) return;
 
     if (this.ws) {
@@ -437,8 +554,13 @@ export class StreamSession {
     ws.onopen = () => {
       if (this.stopped || this.ws !== ws) return;
       this.reconnectAttempts = 0;
-      if (isIceRestart && this.startedSession) {
-        void this.sendIceRestartOffer();
+      if (this.sessionId) {
+        // Tell the server this socket now speaks for our session. The peer
+        // connection is separate and may not have noticed the drop at all.
+        this.sendSignaling({ type: 'resume', sessionId: this.sessionId });
+        if (this.mediaNeedsRecovery()) {
+          void this.sendIceRestartOffer();
+        }
       } else {
         void this.sendStartOffer();
       }
@@ -461,54 +583,99 @@ export class StreamSession {
 
     ws.onclose = () => {
       if (this.stopped || this.ws !== ws) return;
-      this.markGraceAndRecover();
+      this.handleSignalingLost();
     };
   }
 
-  private async sendStartOffer(): Promise<void> {
-    if (!this.pc || this.pc.signalingState === 'closed') return;
+  /** Drops an offer the server never answered so that a new one can replace it. */
+  private async rollbackPendingOffer(pc: RTCPeerConnection): Promise<void> {
+    if (pc.signalingState !== 'have-local-offer') return;
     try {
-      const offer = await this.pc.createOffer();
-      await this.pc.setLocalDescription(offer);
-      this.startedSession = true;
+      await pc.setLocalDescription({ type: 'rollback' });
+    } catch {
+      // Browsers without rollback accept a new offer over the pending one.
+    }
+  }
+
+  private async sendStartOffer(): Promise<void> {
+    const pc = this.pc;
+    if (!pc || pc.signalingState === 'closed') return;
+    try {
+      await this.rollbackPendingOffer(pc);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (this.stopped || this.pc !== pc) return;
       this.sendSignaling({
         type: 'start',
         settings: this.settings,
         sdpOffer: offer.sdp ?? '',
+        ...(this.sessionId ? { sessionId: this.sessionId } : {}),
+        ...(this.takeover ? { takeover: true } : {}),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to create WebRTC offer';
-      this.callbacks.onStatus?.('error', msg);
+      this.finish('error', msg, true);
     }
   }
 
   private async sendIceRestartOffer(): Promise<void> {
-    if (!this.pc || this.pc.signalingState === 'closed') return;
+    const pc = this.pc;
+    if (!pc || pc.signalingState === 'closed' || this.iceRestartInFlight) return;
+    if (Date.now() - this.lastIceRestartAt < ICE_RESTART_MIN_INTERVAL_MS) return;
+    this.iceRestartInFlight = true;
+    this.lastIceRestartAt = Date.now();
     try {
-      const offer = await this.pc.createOffer({ iceRestart: true });
-      await this.pc.setLocalDescription(offer);
+      await this.rollbackPendingOffer(pc);
+      const offer = await pc.createOffer({ iceRestart: true });
+      await pc.setLocalDescription(offer);
+      if (this.stopped || this.pc !== pc) return;
       this.sendSignaling({
         type: 'iceRestart',
         sdpOffer: offer.sdp ?? '',
+        ...(this.sessionId ? { sessionId: this.sessionId } : {}),
       });
     } catch {
-      // Let reconnect loop retry if still within grace window.
+      // The reconnect loop retries while the grace window is open.
+    } finally {
+      this.iceRestartInFlight = false;
     }
   }
 
   private async handleSignalingMessage(msg: SignalingServerMessage): Promise<void> {
-    if (!this.pc) return;
+    const pc = this.pc;
+    if (!pc) return;
 
     if (msg.type === 'answer') {
-      await this.pc.setRemoteDescription({
-        type: 'answer',
-        sdp: msg.sdpAnswer,
-      });
+      if (msg.sessionId) {
+        this.sessionId = msg.sessionId;
+      }
+      this.takeover = false;
+      if (pc.signalingState !== 'have-local-offer') {
+        return; // Answers an offer this client has already replaced.
+      }
+      try {
+        await pc.setRemoteDescription({
+          type: 'answer',
+          sdp: msg.sdpAnswer,
+        });
+      } catch {
+        // The answer does not fit this peer connection, so start a clean one.
+        if (this.pc === pc) {
+          this.rebuildPeerConnection();
+        }
+        return;
+      }
+      if (this.stopped || this.pc !== pc) return;
       this.hasRemoteDescription = true;
       const queued = this.pendingIceCandidates.splice(0);
       for (const candidate of queued) {
-        await this.pc.addIceCandidate(candidate).catch(() => {});
+        await pc.addIceCandidate(candidate).catch(() => {});
       }
+      return;
+    }
+
+    if (msg.type === 'reset') {
+      this.rebuildPeerConnection();
       return;
     }
 
@@ -516,26 +683,56 @@ export class StreamSession {
       if (!this.hasRemoteDescription) {
         this.pendingIceCandidates.push(msg.candidate);
       } else {
-        await this.pc.addIceCandidate(msg.candidate).catch(() => {});
+        await pc.addIceCandidate(msg.candidate).catch(() => {});
       }
       return;
     }
 
     if (msg.type === 'status') {
-      if (msg.state === 'streaming') {
-        this.graceStartedAt = null;
-        this.reconnectAttempts = 0;
-      } else if (msg.state === 'grace' && this.graceStartedAt === null) {
-        this.graceStartedAt = Date.now();
-      }
-      this.callbacks.onStatus?.(msg.state, msg.message);
-      if (msg.state === 'ended' || msg.state === 'error') {
-        if (this.reconnectTimer !== null) {
-          clearTimeout(this.reconnectTimer);
-          this.reconnectTimer = null;
-        }
+      switch (msg.state) {
+        case 'streaming':
+          this.graceStartedAt = null;
+          this.reconnectAttempts = 0;
+          this.callbacks.onStatus?.('streaming', msg.message);
+          break;
+        case 'grace':
+          if (this.graceStartedAt === null) {
+            this.graceStartedAt = Date.now();
+          }
+          this.callbacks.onStatus?.('grace', msg.message);
+          break;
+        case 'busy':
+          // Wait for the user to decide; reconnecting would only ask again.
+          this.awaitingUser = true;
+          if (this.reconnectTimer !== null) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+          }
+          this.callbacks.onStatus?.('busy', msg.message);
+          break;
+        case 'ended':
+        case 'error':
+        case 'superseded':
+          // Terminal: the server no longer has this session for us.
+          this.finish(msg.state, msg.message);
+          break;
+        default:
+          this.callbacks.onStatus?.(msg.state, msg.message);
       }
     }
+  }
+
+  /** Replaces the peer connection and re-attaches to the session with a fresh offer. */
+  private rebuildPeerConnection(): void {
+    if (this.stopped) return;
+    this.peerRebuilds += 1;
+    if (this.peerRebuilds > MAX_PEER_REBUILDS) {
+      this.finish('error', 'Could not re-establish the stream', true);
+      return;
+    }
+    this.closePeerConnection();
+    this.setupPeerConnection();
+    void this.sendStartOffer();
   }
 
   private sendSignaling(msg: SignalingClientMessage): void {
@@ -545,24 +742,50 @@ export class StreamSession {
     this.ws.send(JSON.stringify(msg));
   }
 
+  private mediaIsFlowing(): boolean {
+    const state = this.pc?.iceConnectionState;
+    return state === 'connected' || state === 'completed';
+  }
+
+  private mediaNeedsRecovery(): boolean {
+    const pc = this.pc;
+    if (!pc) return false;
+    return (
+      pc.iceConnectionState === 'disconnected' ||
+      pc.iceConnectionState === 'failed' ||
+      pc.connectionState === 'failed'
+    );
+  }
+
   private async ensureConnected(): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || this.awaitingUser) return;
 
-    const wsOpen = this.ws?.readyState === WebSocket.OPEN;
-    const iceState = this.pc?.iceConnectionState;
-
-    if (!wsOpen) {
-      this.connectWebSocket(this.startedSession);
+    const wsState = this.ws?.readyState;
+    if (wsState === WebSocket.CONNECTING) return;
+    if (wsState !== WebSocket.OPEN) {
+      this.connectWebSocket();
       return;
     }
-
-    if (iceState === 'disconnected' || iceState === 'failed') {
+    if (this.mediaNeedsRecovery()) {
       await this.sendIceRestartOffer();
     }
   }
 
-  private markGraceAndRecover(): void {
+  /**
+   * The WebSocket closed. Media runs over WebRTC and is often unaffected, in
+   * which case the socket is re-established without interrupting the user.
+   */
+  private handleSignalingLost(): void {
     if (this.stopped) return;
+    if (this.mediaIsFlowing()) {
+      this.scheduleReconnect();
+      return;
+    }
+    this.markGraceAndRecover();
+  }
+
+  private markGraceAndRecover(): void {
+    if (this.stopped || this.awaitingUser) return;
 
     const now = Date.now();
     if (this.graceStartedAt === null) {
@@ -571,14 +794,19 @@ export class StreamSession {
     }
 
     if (now - this.graceStartedAt > GRACE_WINDOW_MS) {
-      this.callbacks.onStatus?.('error', 'Reconnect grace window expired');
-      this.stop();
+      this.finish(
+        'error',
+        this.sessionId ? 'Reconnect grace window expired' : 'Could not reach the RPlay server',
+        true,
+      );
       return;
     }
 
-    if (this.reconnectTimer !== null) {
-      return;
-    }
+    this.scheduleReconnect();
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || this.reconnectTimer !== null) return;
 
     const delay = Math.min(
       RECONNECT_MAX_DELAY_MS,
@@ -588,15 +816,22 @@ export class StreamSession {
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.stopped) return;
+      if (this.stopped || this.awaitingUser) return;
 
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        this.connectWebSocket(this.startedSession);
-      } else if (
-        this.pc &&
-        (this.pc.iceConnectionState === 'disconnected' || this.pc.iceConnectionState === 'failed')
-      ) {
+      const wsState = this.ws?.readyState;
+      if (wsState !== WebSocket.OPEN && wsState !== WebSocket.CONNECTING) {
+        this.connectWebSocket();
+      } else if (wsState === WebSocket.OPEN && this.mediaNeedsRecovery()) {
         void this.sendIceRestartOffer();
+      }
+
+      // Keep checking until signaling and media are both healthy again.
+      if (this.ws?.readyState !== WebSocket.OPEN || this.mediaNeedsRecovery()) {
+        if (this.graceStartedAt !== null) {
+          this.markGraceAndRecover();
+        } else {
+          this.scheduleReconnect();
+        }
       }
     }, delay);
   }

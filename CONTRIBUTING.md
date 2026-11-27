@@ -19,12 +19,17 @@ Thank you for contributing to RPlay! This project is licensed under the **GNU Af
 2. Build and launch the mock server (no physical PS4/PS5 required):
    ```bash
    docker build -t rplay:dev .
-   docker run --rm -p 127.0.0.1:8080:8080 rplay:dev --mock --listen 0.0.0.0:8080 --data-dir /tmp/rplay
+   docker run --rm -p 127.0.0.1:8080:8080 rplay:dev --mock --allow-anonymous --listen 0.0.0.0:8080 --data-dir /tmp/rplay
    ```
 3. Start the Vite dev server with hot reload (proxies `/api` and `/ws` to `127.0.0.1:8080`):
    ```bash
    cd web && npm run dev
    ```
+
+The mock console can also exercise two flows that otherwise need hardware:
+
+- **Login PIN:** start the server with `-e RPLAY_MOCK_LOGIN_PIN=1234`; the stream only begins once that PIN is entered.
+- **Text input:** select **Typing: This device** on the dashboard, then press `L3` + `R3` together during a stream to open the mock console's text field.
 
 ---
 

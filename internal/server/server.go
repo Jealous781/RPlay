@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,9 @@ const discoverTimeout = 3 * time.Second
 
 // Options configures the HTTP API, WebSocket signaling, and static SPA handler.
 type Options struct {
-	Version         string
+	Version string
+	// SourceURL is where users can get the source code of this build.
+	SourceURL       string
 	Store           *config.Store
 	Engine          remoteplay.Engine
 	WebRTC          *webrtc.Manager
@@ -34,12 +37,24 @@ type Options struct {
 	TailscaleCfg    tailscale.Config
 	TailscaleStatus protocol.TailscaleStatus
 	WebDir          string
+	// AllowedHosts lists extra Host header names served beyond IP literals,
+	// single-label names and private suffixes (see hostPolicy).
+	AllowedHosts []string
+	// AllowedOrigins lists extra browser origins (scheme://host[:port]) trusted for
+	// state-changing requests and WebSocket upgrades, for reverse proxies that
+	// rewrite the Host header.
+	AllowedOrigins []string
 }
 
 type server struct {
 	opts     Options
 	psn      *psn.Client
 	staticFS fs.FS
+	hosts    *hostPolicy
+	presence *presence
+	waker    *waker
+	// buildID fingerprints the served web app (see HealthResponse.Build).
+	buildID string
 }
 
 // NewHandler constructs the HTTP handler for the RPlay API, WebSocket signaling,
@@ -64,10 +79,27 @@ func NewHandler(opts Options) http.Handler {
 		}
 	}
 
+	// The detected tailnet name is always served, which covers Headscale
+	// deployments whose base domain is not under ts.net.
+	allowedHosts := append([]string{opts.TailscaleStatus.Hostname}, opts.AllowedHosts...)
+
 	s := &server{
 		opts:     opts,
 		psn:      psnClient,
 		staticFS: staticFS,
+		hosts:    newHostPolicy(allowedHosts...),
+		presence: newPresence(opts.Engine, opts.Store),
+	}
+	if s.presence != nil {
+		s.waker = newWaker(s.presence)
+	}
+	if staticFS != nil {
+		// index.html names the content-hashed bundles, so it changes whenever
+		// any part of the web app does.
+		if index, err := fs.ReadFile(staticFS, "index.html"); err == nil {
+			sum := sha256.Sum256(index)
+			s.buildID = hex.EncodeToString(sum[:6])
+		}
 	}
 
 	mux := http.NewServeMux()
@@ -83,12 +115,30 @@ func NewHandler(opts Options) http.Handler {
 	mux.HandleFunc("POST /api/consoles/register", s.handleRegisterConsole)
 	mux.HandleFunc("DELETE /api/consoles/{id}", s.handleDeleteConsole)
 	mux.HandleFunc("POST /api/consoles/{id}/wake", s.handleWakeConsole)
+	mux.HandleFunc("POST /api/consoles/{id}/awake", s.handleEnsureAwake)
 	mux.HandleFunc("GET /api/profiles", s.handleListProfiles)
 	mux.HandleFunc("PUT /api/profiles", s.handleReplaceProfiles)
+	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	mux.HandleFunc("GET /ws/session/{id}", s.handleSessionWS)
 	mux.HandleFunc("GET /", s.handleStatic)
 
-	return tailscale.AuthMiddleware(opts.TailscaleCfg, mux)
+	// Reject state-changing requests that a browser sends from another site.
+	// Safe methods pass through; the WebSocket upgrade checks Origin itself.
+	crossOrigin := http.NewCrossOriginProtection()
+	for _, origin := range opts.AllowedOrigins {
+		if err := ValidateOrigin(origin); err != nil {
+			continue
+		}
+		_ = crossOrigin.AddTrustedOrigin(strings.TrimSuffix(strings.TrimSpace(origin), "/"))
+	}
+	crossOrigin.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusForbidden, "cross-origin request rejected")
+	}))
+
+	var handler http.Handler = tailscale.AuthMiddleware(opts.TailscaleCfg, mux)
+	handler = crossOrigin.Handler(handler)
+	handler = s.guardHost(handler)
+	return securityHeaders(handler)
 }
 
 func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +163,10 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, protocol.HealthResponse{
 		OK:        true,
 		Version:   s.opts.Version,
+		Build:     s.buildID,
 		Engine:    engineName,
+		License:   "AGPL-3.0-only WITH openssl-exception",
+		SourceURL: s.opts.SourceURL,
 		Tailscale: ts,
 	})
 }
@@ -157,8 +210,7 @@ func (s *server) handlePSNLoginURL(w http.ResponseWriter, _ *http.Request) {
 
 func (s *server) handlePSNExchange(w http.ResponseWriter, r *http.Request) {
 	var req protocol.PSNExchangeRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+	if !readJSON(w, r, &req) {
 		return
 	}
 
@@ -184,8 +236,7 @@ func (s *server) handlePSNExchange(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handlePSNLookup(w http.ResponseWriter, r *http.Request) {
 	var req protocol.PSNLookupRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+	if !readJSON(w, r, &req) {
 		return
 	}
 
@@ -213,98 +264,29 @@ func (s *server) handlePSNLookup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, acc)
 }
 
-func (s *server) handleListConsoles(w http.ResponseWriter, _ *http.Request) {
-	consoles := s.opts.Store.ListConsoles()
-	if consoles == nil {
-		consoles = []protocol.ConsoleRecord{}
-	}
-	writeJSON(w, http.StatusOK, consoles)
+func (s *server) handleListConsoles(w http.ResponseWriter, r *http.Request) {
+	s.presence.ensureFresh(r.Context())
+	writeJSON(w, http.StatusOK, s.viewConsoles(s.opts.Store.ListConsoles()))
 }
 
 func (s *server) handleDiscoverConsoles(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), discoverTimeout)
+	if s.presence == nil {
+		writeError(w, http.StatusServiceUnavailable, "console discovery is unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), discoverTimeout+2*time.Second)
 	defer cancel()
 
-	discovered, err := s.opts.Engine.Discover(ctx, discoverTimeout)
-	if err != nil {
+	if _, err := s.presence.probe(ctx, discoverTimeout); err != nil {
 		writeError(w, http.StatusBadGateway, "console discovery failed: "+err.Error())
 		return
 	}
-
-	existing := s.opts.Store.ListConsoles()
-	byHostID := make(map[string]protocol.ConsoleRecord, len(existing))
-	byHost := make(map[string]protocol.ConsoleRecord, len(existing))
-	for _, rec := range existing {
-		if rec.HostID != "" {
-			byHostID[rec.HostID] = rec
-		}
-		if rec.Host != "" {
-			byHost[rec.Host] = rec
-		}
-	}
-
-	now := time.Now().UTC()
-	for _, d := range discovered {
-		var rec protocol.ConsoleRecord
-		var matched bool
-		if d.HostID != "" {
-			rec, matched = byHostID[d.HostID]
-		}
-		if !matched && d.Host != "" {
-			rec, matched = byHost[d.Host]
-		}
-
-		if !matched {
-			rec = protocol.ConsoleRecord{
-				CreatedAt: now,
-			}
-		}
-		if d.Name != "" {
-			rec.Name = d.Name
-		}
-		if d.Host != "" {
-			rec.Host = d.Host
-		}
-		if d.Type != "" {
-			rec.Type = d.Type
-		}
-		if d.HostID != "" {
-			rec.HostID = d.HostID
-		}
-		if d.SystemVer != "" {
-			rec.SystemVer = d.SystemVer
-		}
-		if d.Status != "" {
-			rec.Status = d.Status
-		} else if rec.Status == "" {
-			rec.Status = protocol.StatusUnknown
-		}
-		rec.LastSeen = now
-
-		saved, err := s.opts.Store.UpsertConsole(rec)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to store discovered console: "+err.Error())
-			return
-		}
-		if saved.HostID != "" {
-			byHostID[saved.HostID] = saved
-		}
-		if saved.Host != "" {
-			byHost[saved.Host] = saved
-		}
-	}
-
-	consoles := s.opts.Store.ListConsoles()
-	if consoles == nil {
-		consoles = []protocol.ConsoleRecord{}
-	}
-	writeJSON(w, http.StatusOK, consoles)
+	writeJSON(w, http.StatusOK, s.viewConsoles(s.opts.Store.ListConsoles()))
 }
 
 func (s *server) handleManualConsole(w http.ResponseWriter, r *http.Request) {
 	var req protocol.ManualConsoleRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+	if !readJSON(w, r, &req) {
 		return
 	}
 
@@ -345,13 +327,12 @@ func (s *server) handleManualConsole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, saved)
+	writeJSON(w, http.StatusCreated, s.viewConsole(saved))
 }
 
 func (s *server) handleRegisterConsole(w http.ResponseWriter, r *http.Request) {
 	var req protocol.RegisterRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+	if !readJSON(w, r, &req) {
 		return
 	}
 
@@ -430,7 +411,7 @@ func (s *server) handleRegisterConsole(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, http.StatusOK, saved)
+	writeJSON(w, http.StatusOK, s.viewConsole(saved))
 }
 
 func (s *server) handleDeleteConsole(w http.ResponseWriter, r *http.Request) {
@@ -452,6 +433,7 @@ func (s *server) handleDeleteConsole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete console: "+err.Error())
 		return
 	}
+	s.presence.forget(id)
 
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -482,6 +464,44 @@ func (s *server) handleWakeConsole(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// handleEnsureAwake wakes a console from rest mode if needed and answers once it
+// can accept a session. The browser calls it before opening the stream.
+func (s *server) handleEnsureAwake(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, ok := s.opts.Store.GetConsole(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "console not found")
+		return
+	}
+	if s.waker == nil || (s.opts.WebRTC != nil && s.opts.WebRTC.HasSession(id)) {
+		// A live session means the console is on; so does having nothing to probe with.
+		writeJSON(w, http.StatusOK, awakeResult{Status: protocol.StatusReady})
+		return
+	}
+
+	result, err := s.waker.ensureAwake(r.Context(), rec)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return // the browser gave up; nobody is listening
+		}
+		status := http.StatusBadGateway
+		if errors.Is(err, errWakeTimeout) {
+			status = http.StatusGatewayTimeout
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *server) handleListSessions(w http.ResponseWriter, _ *http.Request) {
+	sessions := []protocol.SessionInfo{}
+	if s.opts.WebRTC != nil {
+		sessions = s.opts.WebRTC.Sessions()
+	}
+	writeJSON(w, http.StatusOK, sessions)
+}
+
 func (s *server) handleListProfiles(w http.ResponseWriter, _ *http.Request) {
 	profiles := s.opts.Store.ListProfiles()
 	if profiles == nil {
@@ -492,8 +512,7 @@ func (s *server) handleListProfiles(w http.ResponseWriter, _ *http.Request) {
 
 func (s *server) handleReplaceProfiles(w http.ResponseWriter, r *http.Request) {
 	var profiles []protocol.ControllerProfile
-	if err := decodeJSON(r, &profiles); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid profiles payload: "+err.Error())
+	if !readJSON(w, r, &profiles) {
 		return
 	}
 
@@ -562,9 +581,34 @@ func (s *server) serveIndexHTML(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func decodeJSON(r *http.Request, dst any) error {
+// viewConsole returns a record as sent to API clients: with its live power
+// state, and without the pairing keys, which only the server needs.
+func (s *server) viewConsole(rec protocol.ConsoleRecord) protocol.ConsoleRecord {
+	return s.presence.apply(rec).Public()
+}
+
+// viewConsoles is viewConsole for a list; the result is never nil.
+func (s *server) viewConsoles(records []protocol.ConsoleRecord) []protocol.ConsoleRecord {
+	out := make([]protocol.ConsoleRecord, len(records))
+	for i, rec := range records {
+		out[i] = s.viewConsole(rec)
+	}
+	return out
+}
+
+// readJSON decodes a JSON request body into dst. On failure it writes the error
+// response itself and returns false.
+func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if err := requireJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return false
+	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
-	return dec.Decode(dst)
+	if err := dec.Decode(dst); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return false
+	}
+	return true
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -16,7 +16,13 @@ RPlay bridges your local PS4/PS5 directly to any modern browser over a **zero-tr
   - **Host `tailscale serve` (default):** Auto-detects the host's `100.x.x.x` Tailscale IP via `/var/run/tailscale/tailscaled.sock` (`GET /localapi/v0/status`) or `100.64.0.0/10` network interfaces, and trusts `Tailscale-User-*` Serve headers strictly from loopback (`127.0.0.1` / `::1`).
   - **Embedded `--tsnet` mode:** Boots a dedicated Tailscale node directly inside RPlay (`https://rplay.<tailnet>.ts.net`), terminates automatic Let's Encrypt HTTPS on `:443`, binds WebRTC ICE directly over `tsnet.ListenPacket` / `tsnet.Listen`, and resolves peer identities cryptographically via `LocalClient.WhoIs` — zero host `tailscaled` daemon required.
   - Advertises the Tailscale IP in Pion `NAT1To1IPs` over single multiplexed ports (`41642/udp`, `41643/tcp`) so WebRTC media flows directly across WireGuard without public STUN/TURN servers, with optional `RPLAY_ALLOWED_USERS` allowlist enforcement.
-- **20-Second Disconnect Grace Window:** Survives iOS PWA backgrounding and Wi-Fi ↔ 5G transitions by zeroing controller inputs immediately while keeping the PlayStation session alive for automatic WebSocket reconnect and ICE restart.
+- **20-Second Disconnect Grace Window:** Survives iOS PWA backgrounding and Wi-Fi ↔ 5G transitions by zeroing controller inputs immediately while keeping the PlayStation session alive. The browser resumes its own session on a new WebSocket and restarts ICE on the same PeerConnection, so controller, rumble and video channels come back with it.
+- **Wake & Play with Live Status:** The dashboard shows each console's current power state and who is streaming it. Pressing Play on a console in rest mode wakes it, waits until it is ready, then connects. Consoles are probed by address as well as by broadcast, so they are found across subnets and keep their pairing when their IP changes.
+- **Console Login PIN:** A passcode-protected PlayStation profile prompts for its PIN in the browser instead of failing.
+- **Type from Your Device (optional):** With **Typing: This device** selected, text fields on the console are filled from your phone or desktop keyboard.
+- **Both Legs in the HUD:** Alongside the browser's own WebRTC figures, the HUD shows packet loss, lost frames and bitrate for the console → server leg, which tells a LAN problem from a tailnet one.
+- **Phone Gyro, Fullscreen & Update Prompt:** The HUD has **GYRO** (use the phone's motion sensors as the controller gyro; experimental) and **FULL** (browser fullscreen, where supported). An installed PWA that outlives a server upgrade offers to reload instead of running stale code.
+- **One Owner per Console:** A second device that presses Play is told who is streaming and has to choose **Take Over**; the first device is told the session moved instead of fighting for it.
 - **Universal Controller Engine:**
   - **Backbone One & MFi (Day-1 iOS PWA Target):** Built-in chord preset (`Medium Home` `0.2–0.85s` → PS Button, `Long Home` `>= 0.85s` → Hold PS Button, `Medium Capture` `0.2–0.85s` → Touchpad Click, `Long Capture` `>= 0.85s` → Share/Create, `Options + Capture` → PS Home fallback, short taps `< 0.2s` ignored), a toggleable **Full-Screen Virtual Touchpad** (`TOUCH`, default ON on touchscreens), and auto-dimming 16:9 side-margin touch rails (`PillarboxControls`).
   - **Nintendo (Switch Pro / Joy-Con):** Automatic VID `0x057e` detection and positional vs. labeled face-button swap toggle.
@@ -83,7 +89,7 @@ docker compose up -d --build
 ./deploy/tailscale-serve.sh http://127.0.0.1:8080
 ```
 
-> **Optional allowlist:** Edit [docker-compose.yml](docker-compose.yml) to set `RPLAY_ALLOWED_USERS: "you@example.com"` so only your Tailscale identity can access the server.
+> **Access control:** By default any identified user on your tailnet can use RPlay, and requests without a Tailscale identity (including Tailscale Funnel traffic) are rejected. Edit [docker-compose.yml](docker-compose.yml) to set `RPLAY_ALLOWED_USERS: "you@example.com"` so only your own identity is accepted.
 
 ### Option 2: Embedded `tsnet` (Zero Host Tailscale CLI)
 
@@ -126,7 +132,7 @@ Test the full WebRTC pipeline, PWA UI, and controller mapping without a physical
 ```bash
 # Build production image (or use `make build-mock` if Go is installed locally)
 docker build -t rplay:dev .
-docker run --rm -p 127.0.0.1:8080:8080 rplay:dev --mock --listen 0.0.0.0:8080 --data-dir /tmp/rplay
+docker run --rm -p 127.0.0.1:8080:8080 rplay:dev --mock --allow-anonymous --listen 0.0.0.0:8080 --data-dir /tmp/rplay
 
 # In another terminal, run Vite HMR dev server (proxies /api and /ws -> 127.0.0.1:8080)
 cd web && npm run dev
@@ -181,7 +187,12 @@ Chord mode can be toggled or customized per controller inside the **Controller C
 | `--udp-port` | `RPLAY_UDP_PORT` | `41642` | WebRTC `ICEUDPMux` port |
 | `--tcp-port` | `RPLAY_TCP_PORT` | `41643` | WebRTC `ICETCPMux` fallback port |
 | `--tailscale-ip` | `RPLAY_TAILSCALE_IP` | Auto-detected | Explicit `100.x.x.x` IP advertised via `NAT1To1IPs` |
-| `--allowed-users` | `RPLAY_ALLOWED_USERS` | Empty (allow tailnet) | Comma-separated Tailscale logins enforced via Serve headers or `WhoIs` |
+| `--allowed-users` | `RPLAY_ALLOWED_USERS` | Empty (any identified tailnet user) | Comma-separated Tailscale logins enforced via Serve headers or `WhoIs` |
+| `--allow-anonymous` | `RPLAY_ALLOW_ANONYMOUS` | `false` | Serve requests that carry no Tailscale identity. Needed for LAN-only use, tagged devices under Serve, and non-loopback `--listen` without Tailscale. Implied when no Tailscale is detected and `--listen` is loopback |
+| `--allowed-hosts` | `RPLAY_ALLOWED_HOSTS` | Empty | Extra hostnames RPlay may be reached under (`rplay.example.com`, `*.example.com`). IP addresses, single-label names, `*.ts.net`, `*.local` and the detected tailnet name are always accepted |
+| `--allowed-origins` | `RPLAY_ALLOWED_ORIGINS` | Empty | Extra browser origins (`https://rplay.example.com`) trusted for API writes and WebSockets, for reverse proxies that rewrite the `Host` header |
+| `--source-url` | `RPLAY_SOURCE_URL` | Set at build time | Where users of your server can get its source code; shown in the dashboard footer (AGPL §13). Set it if you run a modified build |
+| `--version` | — | — | Print the version and exit |
 | `--mock` | `RPLAY_MOCK` | `false` | Force mock Remote Play engine even in `chiaki` builds |
 | `--web-dir` | `RPLAY_WEB_DIR` | Embedded `web/dist` | Optional filesystem path overriding embedded SPA assets |
 | `--tsnet` | `RPLAY_TSNET` | `false` | Run embedded Tailscale `tsnet` node with HTTPS TLS (`:443`) & `WhoIs` auth |
@@ -202,6 +213,20 @@ Chord mode can be toggled or customized per controller inside the **Controller C
 | **Nintendo Switch Pro / Joy-Con** | Tier 1 (Gamepad API) + Tier 2 (WebHID) | Auto VID `0x057e` detection, positional vs. labeled face-button swap; Switch Pro gyro via WebHID |
 | **DInput / Generic (8BitDo, Logitech, etc.)** | Tier 1 (Gamepad API + `SDL_GameControllerDB`) | VID/PID & hat axis (`h0.*`) mapping + interactive per-button remapper UI |
 | **Sony DualSense / Edge / DualShock 4** | Tier 1 (Gamepad API) + Tier 2 (WebHID) | Standard play everywhere (incl. iOS BT); Desktop Chromium WebHID adds 2-point touchpad, 6-axis IMU, PS/Mute, LED, adaptive triggers & rumble |
+
+---
+
+## Releases
+
+Pushing a version tag publishes a multi-arch (`linux/amd64`, `linux/arm64`) image to GitHub Container Registry through [.github/workflows/release.yml](.github/workflows/release.yml):
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+The image is tagged `1.0.0`, `1.0` and `latest`, and reports its version and source link in the dashboard footer. For local builds, `make build` and `make docker` take `VERSION=` and `SOURCE_URL=`.
+
+RPlay is licensed under the AGPL, which asks you to offer the source of what you run to the people who use it over the network. If you deploy a modified build, point `--source-url` (or `SOURCE_URL` at build time) at your changes.
 
 ---
 

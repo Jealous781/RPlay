@@ -1,12 +1,12 @@
 import type {
   ConsoleRecord,
   ControllerProfile,
-  DiscoveredConsole,
   HealthResponse,
   ManualConsoleRequest,
   PSNAccount,
   PSNLoginURLResponse,
   RegisterRequest,
+  SessionInfo,
 } from './types';
 
 interface ApiErrorPayload {
@@ -107,8 +107,9 @@ export class ApiClient {
     return this.request<ConsoleRecord[]>('/api/consoles');
   }
 
-  discoverConsoles(): Promise<DiscoveredConsole[]> {
-    return this.request<DiscoveredConsole[]>('/api/consoles/discover', {
+  /** Scans the LAN and returns the updated console list. */
+  discoverConsoles(): Promise<ConsoleRecord[]> {
+    return this.request<ConsoleRecord[]>('/api/consoles/discover', {
       method: 'POST',
     });
   }
@@ -137,6 +138,10 @@ export class ApiClient {
     return this.request<void>(`/api/consoles/${encodeURIComponent(id)}/wake`, {
       method: 'POST',
     });
+  }
+
+  listSessions(): Promise<SessionInfo[]> {
+    return this.request<SessionInfo[]>('/api/sessions');
   }
 
   listProfiles(): Promise<ControllerProfile[]> {

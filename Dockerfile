@@ -53,7 +53,13 @@ RUN go mod download
 COPY . .
 COPY --from=web-builder /app/dist ./web/dist
 
-RUN CGO_ENABLED=1 go build -tags chiaki -ldflags="-s -w" -o /out/rplay ./cmd/rplay
+# VERSION and SOURCE_URL are shown in the UI. SOURCE_URL is where users of the
+# running server can get this build's source code (AGPL section 13).
+ARG VERSION=dev
+ARG SOURCE_URL=
+RUN CGO_ENABLED=1 go build -tags chiaki \
+	-ldflags="-s -w -X main.version=${VERSION} -X main.sourceURL=${SOURCE_URL}" \
+	-o /out/rplay ./cmd/rplay
 
 # Stage 3: Minimal runtime image
 FROM debian:bookworm-slim AS runtime

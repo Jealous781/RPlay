@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -173,7 +174,68 @@ static void rplay_collect_broadcast_addrs(struct sockaddr_storage **addrs_out, s
 	*count_out = count;
 }
 
-RPlayDiscovery *rplay_discovery_start(ChiakiErrorCode *err_out)
+// Appends one sockaddr_in per host in a comma-separated list. The discovery
+// service pings every entry of this list on both console ports, so adding a
+// console's own address reaches it where broadcasts do not (other subnets,
+// container networks).
+static void rplay_append_unicast_hosts(struct sockaddr_storage **addrs_io, size_t *count_io, const char *hosts_csv)
+{
+	if (!hosts_csv || hosts_csv[0] == '\0')
+		return;
+
+	char *copy = strdup(hosts_csv);
+	if (!copy)
+		return;
+
+	char *save = NULL;
+	for (char *tok = strtok_r(copy, ",", &save); tok != NULL; tok = strtok_r(NULL, ",", &save))
+	{
+		while (*tok == ' ' || *tok == '\t')
+			tok++;
+		size_t len = strlen(tok);
+		while (len > 0 && (tok[len - 1] == ' ' || tok[len - 1] == '\t'))
+			tok[--len] = '\0';
+		if (len == 0)
+			continue;
+
+		struct addrinfo hints;
+		memset(&hints, 0, sizeof(hints));
+		hints.ai_family = AF_INET;
+		hints.ai_socktype = SOCK_DGRAM;
+		struct addrinfo *res = NULL;
+		if (getaddrinfo(tok, NULL, &hints, &res) != 0 || !res)
+			continue;
+
+		struct in_addr resolved = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
+		freeaddrinfo(res);
+
+		bool dup = false;
+		for (size_t i = 0; i < *count_io; i++)
+		{
+			if (((struct sockaddr_in *)&(*addrs_io)[i])->sin_addr.s_addr == resolved.s_addr)
+			{
+				dup = true;
+				break;
+			}
+		}
+		if (dup)
+			continue;
+
+		struct sockaddr_storage *grown = (struct sockaddr_storage *)realloc(*addrs_io, (*count_io + 1) * sizeof(struct sockaddr_storage));
+		if (!grown)
+			break;
+		*addrs_io = grown;
+		memset(&grown[*count_io], 0, sizeof(struct sockaddr_storage));
+		struct sockaddr_in *dst = (struct sockaddr_in *)&grown[*count_io];
+		dst->sin_family = AF_INET;
+		dst->sin_addr = resolved;
+		(*count_io)++;
+	}
+
+	free(copy);
+}
+
+RPlayDiscovery *rplay_discovery_start(const char *extra_hosts_csv, ChiakiErrorCode *err_out)
 {
 	RPlayDiscovery *d = (RPlayDiscovery *)calloc(1, sizeof(RPlayDiscovery));
 	if (!d)
@@ -201,6 +263,7 @@ RPlayDiscovery *rplay_discovery_start(ChiakiErrorCode *err_out)
 	struct sockaddr_storage *bcast_addrs = NULL;
 	size_t bcast_num = 0;
 	rplay_collect_broadcast_addrs(&bcast_addrs, &bcast_num);
+	rplay_append_unicast_hosts(&bcast_addrs, &bcast_num, extra_hosts_csv);
 
 	ChiakiDiscoveryServiceOptions options;
 	memset(&options, 0, sizeof(options));
@@ -404,6 +467,8 @@ struct rplay_session_t {
 	uintptr_t handle;
 	atomic_int audio_channels;
 	atomic_int audio_rate;
+	atomic_uint_fast64_t frames_lost;
+	atomic_uint_fast64_t frames_recovered;
 	uint64_t last_haptics_ms;
 	bool haptics_was_active;
 	pthread_mutex_t mic_mutex;
@@ -508,10 +573,14 @@ static bool rplay_h264_buffer_has_keyframe(const uint8_t *buf, size_t size)
 
 static bool rplay_video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user)
 {
-	(void)frames_lost;
-	(void)frame_recovered;
 	RPlaySession *s = (RPlaySession *)user;
-	if (!s || !buf || buf_size == 0)
+	if (!s)
+		return true;
+	if (frames_lost > 0)
+		atomic_fetch_add(&s->frames_lost, (uint_fast64_t)frames_lost);
+	if (frame_recovered)
+		atomic_fetch_add(&s->frames_recovered, 1);
+	if (!buf || buf_size == 0)
 		return true;
 
 	bool is_keyframe = rplay_h264_buffer_has_keyframe(buf, buf_size);
@@ -573,7 +642,17 @@ static void rplay_event_cb(ChiakiEvent *event, void *user)
 			goOnLED(s->handle, event->led_state[0], event->led_state[1], event->led_state[2]);
 			break;
 		case CHIAKI_EVENT_LOGIN_PIN_REQUEST:
-			goOnEvent(s->handle, (char *)"error", (char *)"console login PIN required");
+			// The session thread now waits for chiaki_session_set_login_pin.
+			goOnLoginPinRequest(s->handle, event->login_pin_request.pin_incorrect);
+			break;
+		case CHIAKI_EVENT_KEYBOARD_OPEN:
+			goOnKeyboard(s->handle, 0, (char *)"");
+			break;
+		case CHIAKI_EVENT_KEYBOARD_TEXT_CHANGE:
+			goOnKeyboard(s->handle, 1, event->keyboard.text_str ? (char *)event->keyboard.text_str : (char *)"");
+			break;
+		case CHIAKI_EVENT_KEYBOARD_REMOTE_CLOSE:
+			goOnKeyboard(s->handle, 2, (char *)"");
 			break;
 		case CHIAKI_EVENT_QUIT:
 		{
@@ -605,6 +684,8 @@ RPlaySession *rplay_session_start(uintptr_t handle, const RPlaySessionConfig *cf
 	s->handle = handle;
 	atomic_init(&s->audio_channels, 2);
 	atomic_init(&s->audio_rate, 48000);
+	atomic_init(&s->frames_lost, 0);
+	atomic_init(&s->frames_recovered, 0);
 	s->mic_muted = true;
 	pthread_mutex_init(&s->mic_mutex, NULL);
 	rplay_init_log(&s->log);
@@ -632,7 +713,7 @@ RPlaySession *rplay_session_start(uintptr_t handle, const RPlaySessionConfig *cf
 		info.video_profile.bitrate = cfg->bitrate;
 
 	info.video_profile_auto_downgrade = true;
-	info.enable_keyboard = false;
+	info.enable_keyboard = cfg->enable_keyboard;
 	info.enable_dualsense = cfg->enable_dualsense;
 	info.audio_video_disabled = CHIAKI_NONE_DISABLED;
 	info.auto_regist = false;
@@ -760,6 +841,49 @@ ChiakiErrorCode rplay_session_goto_sleep(RPlaySession *s)
 	if (!s)
 		return CHIAKI_ERR_INVALID_DATA;
 	return chiaki_session_goto_bed(&s->session);
+}
+
+ChiakiErrorCode rplay_session_set_login_pin(RPlaySession *s, const char *pin)
+{
+	if (!s || !pin)
+		return CHIAKI_ERR_INVALID_DATA;
+	return chiaki_session_set_login_pin(&s->session, (const uint8_t *)pin, strlen(pin));
+}
+
+ChiakiErrorCode rplay_session_keyboard_set_text(RPlaySession *s, const char *text)
+{
+	if (!s || !text)
+		return CHIAKI_ERR_INVALID_DATA;
+	return chiaki_session_keyboard_set_text(&s->session, text);
+}
+
+ChiakiErrorCode rplay_session_keyboard_accept(RPlaySession *s)
+{
+	if (!s)
+		return CHIAKI_ERR_INVALID_DATA;
+	return chiaki_session_keyboard_accept(&s->session);
+}
+
+ChiakiErrorCode rplay_session_keyboard_reject(RPlaySession *s)
+{
+	if (!s)
+		return CHIAKI_ERR_INVALID_DATA;
+	return chiaki_session_keyboard_reject(&s->session);
+}
+
+void rplay_session_get_stats(RPlaySession *s, RPlayStreamStats *out)
+{
+	if (!out)
+		return;
+	memset(out, 0, sizeof(*out));
+	if (!s)
+		return;
+	// libchiaki's own GUI polls these fields the same way, without a lock.
+	out->bitrate_mbps = s->session.stream_connection.measured_bitrate;
+	out->packet_loss = s->session.stream_connection.congestion_control.packet_loss;
+	out->rtt_us = s->session.rtt_us;
+	out->frames_lost = (uint64_t)atomic_load(&s->frames_lost);
+	out->frames_recovered = (uint64_t)atomic_load(&s->frames_recovered);
 }
 
 void rplay_session_stop_and_free(RPlaySession *s)

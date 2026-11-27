@@ -5,6 +5,7 @@
     ControllerProfile,
     HealthResponse,
     ManualConsoleRequest,
+    SessionInfo,
     StreamSettings,
   } from '../api/types';
 
@@ -18,11 +19,13 @@
   interface Props {
     health: HealthResponse | null;
     consoles: ConsoleRecord[];
+    sessions: SessionInfo[];
     profiles: ControllerProfile[];
     activeController: ActiveControllerInfo | null;
     loading: boolean;
     discovering: boolean;
     errorMessage: string | null;
+    updateAvailable: boolean;
     streamSettings: StreamSettings;
     onRefresh: () => void;
     onDiscover: () => void;
@@ -37,11 +40,13 @@
   let {
     health,
     consoles,
+    sessions,
     profiles,
     activeController,
     loading,
     discovering,
     errorMessage,
+    updateAvailable,
     streamSettings = $bindable(),
     onRefresh,
     onDiscover,
@@ -122,10 +127,31 @@
     actionNotice = null;
     try {
       await onWake(c);
-      actionNotice = `Sent wake packet to ${c.name}.`;
+      actionNotice = `Sent wake packet to ${c.name}. Its status updates here once it answers.`;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'unknown error';
+      actionNotice = `Could not wake ${c.name}: ${reason}`;
     } finally {
       wakingId = null;
     }
+  }
+
+  function sessionFor(id: string): SessionInfo | undefined {
+    return sessions.find((s) => s.consoleId === id);
+  }
+
+  // Describes who is using a console right now, for the badge on its card.
+  function sessionLabel(s: SessionInfo): string {
+    if (!s.attached) return 'Session paused';
+    return s.owner ? `In use · ${s.owner}` : 'In use';
+  }
+
+  // Play wakes a resting console first, and re-attaches to a paused session.
+  function playLabel(c: ConsoleRecord, s: SessionInfo | undefined): string {
+    if (s && !s.attached) return 'Resume';
+    if (s) return 'Play (in use)';
+    if (c.status === 'standby') return 'Wake & Play';
+    return 'Play';
   }
 
   async function triggerDelete(c: ConsoleRecord): Promise<void> {
@@ -260,6 +286,26 @@
       </div>
     </header>
 
+    <!-- The server was upgraded while this page stayed open -->
+    {#if updateAvailable}
+      <div
+        role="status"
+        class="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/30 bg-emerald-950/50 px-4 py-3 text-sm text-emerald-100"
+      >
+        <p>
+          <span class="font-semibold text-white">RPlay was updated.</span>
+          Reload to use the new version; this page is still running the old one.
+        </p>
+        <button
+          type="button"
+          onclick={() => window.location.reload()}
+          class="shrink-0 rounded-lg bg-emerald-400 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-300"
+        >
+          Reload
+        </button>
+      </div>
+    {/if}
+
     <!-- iOS Safari PWA Install Banner -->
     {#if showIosInstallBanner && !bannerDismissed}
       <div class="flex items-center justify-between gap-3 rounded-2xl border border-cyan-400/30 bg-gradient-to-r from-cyan-950/60 to-blue-950/50 px-4 py-3 text-sm text-cyan-100">
@@ -381,6 +427,23 @@
               {streamSettings.hdr ? 'HDR10 ON' : 'SDR'}
             </button>
           {/if}
+        </div>
+
+        <div class="h-4 w-px bg-white/10 hidden sm:block"></div>
+
+        <div class="flex items-center gap-1.5">
+          <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">Typing</span>
+          <button
+            type="button"
+            aria-pressed={streamSettings.keyboard}
+            onclick={() => (streamSettings = { ...streamSettings, keyboard: !streamSettings.keyboard })}
+            class="rounded-lg border px-2.5 py-1 text-xs font-semibold transition {streamSettings.keyboard
+              ? 'border-cyan-400/70 bg-cyan-500/25 text-cyan-100'
+              : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'}"
+            title="When a text field opens on the console, type with this device's keyboard instead of the on-screen one"
+          >
+            {streamSettings.keyboard ? 'This device' : 'On console'}
+          </button>
         </div>
       </div>
 
@@ -542,6 +605,7 @@
       {:else}
         <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {#each consoles as consoleItem (consoleItem.id)}
+            {@const liveSession = sessionFor(consoleItem.id)}
             <article class="flex flex-col justify-between gap-4 rounded-2xl border border-white/10 bg-slate-900/65 p-4 shadow-lg backdrop-blur-md transition hover:border-white/20">
               <div class="flex flex-col gap-2.5">
                 <div class="flex items-start justify-between gap-2">
@@ -553,6 +617,15 @@
                       <span class="rounded-full border px-2 py-0.5 text-[10px] font-semibold {statusClasses(consoleItem.status)}">
                         {statusLabel(consoleItem.status)}
                       </span>
+                      {#if liveSession}
+                        <span
+                          class="rounded-full border px-2 py-0.5 text-[10px] font-semibold {liveSession.attached
+                            ? 'border-fuchsia-400/35 bg-fuchsia-500/15 text-fuchsia-200'
+                            : 'border-amber-400/35 bg-amber-500/15 text-amber-200'}"
+                        >
+                          {sessionLabel(liveSession)}
+                        </span>
+                      {/if}
                     </div>
                     <h3 class="mt-2 text-base font-bold text-white">{consoleItem.name}</h3>
                     <p class="font-mono text-xs text-slate-400">{consoleItem.host}</p>
@@ -580,7 +653,7 @@
                     class="w-full rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 py-2.5 text-sm font-bold text-white shadow-md shadow-cyan-500/20 transition hover:brightness-110"
                     title="Start Remote Play Stream"
                   >
-                    Play
+                    {playLabel(consoleItem, liveSession)}
                   </button>
                 {:else}
                   <button
@@ -633,5 +706,25 @@
         </div>
       {/if}
     </section>
+
+    <!-- Version, license and where to get the source of the running server -->
+    {#if health}
+      <footer class="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 pb-2 text-[11px] text-slate-500">
+        <span>RPlay {health.version}</span>
+        <span aria-hidden="true">·</span>
+        <span>Free software under the GNU AGPL v3</span>
+        {#if health.sourceUrl}
+          <span aria-hidden="true">·</span>
+          <a
+            href={health.sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-cyan-400 underline-offset-2 hover:underline"
+          >
+            Source code
+          </a>
+        {/if}
+      </footer>
+    {/if}
   </div>
 </div>

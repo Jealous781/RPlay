@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -25,8 +27,16 @@ import (
 	"rplay/internal/webrtc"
 )
 
-// version can be overridden at link time via -ldflags "-X main.version=..."
-var version = "dev"
+// version and sourceURL are set at link time:
+//
+//	-ldflags "-X main.version=v1.2.3 -X main.sourceURL=https://example.com/rplay"
+//
+// sourceURL is where users of this server can get the source of the running
+// build, as the AGPL requires for network use. --source-url overrides it.
+var (
+	version   = "dev"
+	sourceURL = ""
+)
 
 func main() {
 	var (
@@ -36,6 +46,9 @@ func main() {
 		tcpPort         int
 		tailscaleIP     string
 		allowedUsers    string
+		allowAnonymous  bool
+		allowedHosts    string
+		allowedOrigins  string
 		mockMode        bool
 		webDir          string
 		tsnetMode       bool
@@ -44,6 +57,8 @@ func main() {
 		tsnetAuthKey    string
 		tsnetEphemeral  bool
 		tsnetControlURL string
+		sourceURLFlag   string
+		showVersion     bool
 	)
 
 	flag.StringVar(&listenAddr, "listen", envString("RPLAY_LISTEN", "127.0.0.1:8080"), "HTTP listen address (when --tsnet is false)")
@@ -52,6 +67,9 @@ func main() {
 	flag.IntVar(&tcpPort, "tcp-port", envInt("RPLAY_TCP_PORT", 41643), "WebRTC ICE TCP mux port")
 	flag.StringVar(&tailscaleIP, "tailscale-ip", envString("RPLAY_TAILSCALE_IP", ""), "Explicit Tailscale 100.x IP to advertise in WebRTC ICE candidates")
 	flag.StringVar(&allowedUsers, "allowed-users", envString("RPLAY_ALLOWED_USERS", ""), "Comma-separated list of allowed Tailscale user logins")
+	flag.BoolVar(&allowAnonymous, "allow-anonymous", envBool("RPLAY_ALLOW_ANONYMOUS", false), "Serve requests that carry no Tailscale identity (local development or LAN-only use)")
+	flag.StringVar(&allowedHosts, "allowed-hosts", envString("RPLAY_ALLOWED_HOSTS", ""), "Comma-separated extra hostnames RPlay may be reached under (e.g. rplay.example.com, *.example.com)")
+	flag.StringVar(&allowedOrigins, "allowed-origins", envString("RPLAY_ALLOWED_ORIGINS", ""), "Comma-separated extra browser origins trusted for API writes and WebSockets (e.g. https://rplay.example.com)")
 	flag.BoolVar(&mockMode, "mock", envBool("RPLAY_MOCK", false), "Force mock Remote Play engine even if libchiaki is available")
 	flag.StringVar(&webDir, "web-dir", envString("RPLAY_WEB_DIR", ""), "Optional directory serving frontend SPA assets instead of embedded dist/")
 	flag.BoolVar(&tsnetMode, "tsnet", envBool("RPLAY_TSNET", false), "Run embedded Tailscale tsnet node with native HTTPS TLS (:443) and WhoIs auth")
@@ -60,7 +78,27 @@ func main() {
 	flag.StringVar(&tsnetAuthKey, "tsnet-authkey", envString("RPLAY_TSNET_AUTHKEY", envString("TS_AUTHKEY", "")), "Tailscale auth key for headless --tsnet enrollment (falls back to TS_AUTHKEY)")
 	flag.BoolVar(&tsnetEphemeral, "tsnet-ephemeral", envBool("RPLAY_TSNET_EPHEMERAL", false), "Register --tsnet node as ephemeral")
 	flag.StringVar(&tsnetControlURL, "tsnet-control-url", envString("RPLAY_TSNET_CONTROL_URL", ""), "Optional Tailscale/Headscale control server URL for --tsnet")
+	flag.StringVar(&sourceURLFlag, "source-url", envString("RPLAY_SOURCE_URL", sourceURL), "URL where users can get the source code of this build (shown in the UI; AGPL section 13)")
+	flag.BoolVar(&showVersion, "version", false, "Print the version and exit")
 	flag.Parse()
+
+	if showVersion {
+		fmt.Println(version)
+		return
+	}
+	sourceURLFlag = strings.TrimSpace(sourceURLFlag)
+	if sourceURLFlag != "" {
+		if u, err := url.Parse(sourceURLFlag); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			log.Fatalf("--source-url must be an http(s) URL, got %q", sourceURLFlag)
+		}
+	}
+
+	extraOrigins := splitCSV(allowedOrigins)
+	for _, origin := range extraOrigins {
+		if err := server.ValidateOrigin(origin); err != nil {
+			log.Fatalf("--allowed-origins: %v", err)
+		}
+	}
 
 	store, err := config.NewStore(dataDir)
 	if err != nil {
@@ -144,6 +182,22 @@ func main() {
 		cancelDetect()
 	}
 
+	// Without Tailscale there is no identity to check, so a loopback-only
+	// listener stays usable for local development. Every other setup has to opt
+	// in to anonymous access explicitly.
+	localLoopbackOnly := !tsnetMode && !tsStatus.Detected && isLoopbackListenAddr(listenAddr)
+	tsCfg.AllowAnonymous = allowAnonymous || localLoopbackOnly
+	switch {
+	case len(tsCfg.AllowedUsers) > 0:
+		log.Printf("access: limited to %d allowed Tailscale user(s)", len(tsCfg.AllowedUsers))
+	case !tsCfg.AllowAnonymous:
+		log.Printf("access: any identified user on the tailnet; requests without a Tailscale identity are rejected (--allow-anonymous to change)")
+	case tsnetMode || !isLoopbackListenAddr(listenAddr):
+		log.Printf("WARNING: anonymous access is enabled; anyone who can reach this server can pair with and control your consoles")
+	default:
+		log.Printf("access: anonymous on loopback only (no Tailscale detected)")
+	}
+
 	rtcTailscaleIP := strings.TrimSpace(tailscaleIP)
 	if rtcTailscaleIP == "" && tsStatus.Detected {
 		rtcTailscaleIP = tsStatus.IP
@@ -173,12 +227,15 @@ func main() {
 
 	handler := server.NewHandler(server.Options{
 		Version:         version,
+		SourceURL:       sourceURLFlag,
 		Store:           store,
 		Engine:          engine,
 		WebRTC:          rtcMgr,
 		TailscaleCfg:    tsCfg,
 		TailscaleStatus: tsStatus,
 		WebDir:          webDir,
+		AllowedHosts:    splitCSV(allowedHosts),
+		AllowedOrigins:  extraOrigins,
 	})
 
 	srv := &http.Server{
@@ -265,6 +322,19 @@ func defaultDataDir() string {
 		}
 	}
 	return "./data"
+}
+
+// isLoopbackListenAddr reports whether addr binds only the loopback interface.
+func isLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func envString(key, fallback string) string {

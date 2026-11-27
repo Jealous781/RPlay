@@ -3,6 +3,7 @@ package webrtc
 import (
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/pion/interceptor"
 	"github.com/pion/webrtc/v4"
@@ -23,6 +24,12 @@ type ManagerConfig struct {
 	UDPConn     net.PacketConn
 	TCPListener net.Listener
 	STUNServers []string
+	// GracePeriod is how long a session survives without a working connection
+	// before it is ended. Zero selects the 20-second default.
+	GracePeriod time.Duration
+	// IncludeLoopback also offers loopback ICE candidates. It exists for tests
+	// that run client and server on one host without another network interface.
+	IncludeLoopback bool
 }
 
 func newWebRTCAPI(cfg ManagerConfig) (*webrtc.API, []webrtc.ICEServer, net.PacketConn, net.Listener, error) {
@@ -124,6 +131,9 @@ func newWebRTCAPI(cfg ManagerConfig) (*webrtc.API, []webrtc.ICEServer, net.Packe
 	if cfg.TailscaleIP != "" {
 		se.SetNAT1To1IPs([]string{cfg.TailscaleIP}, webrtc.ICECandidateTypeHost)
 	}
+	if cfg.IncludeLoopback {
+		se.SetIncludeLoopbackCandidate(true)
+	}
 
 	api := webrtc.NewAPI(
 		webrtc.WithMediaEngine(m),
@@ -147,13 +157,18 @@ func NewManager(cfg ManagerConfig, rpEngine remoteplay.Engine) (*Manager, error)
 	if err != nil {
 		return nil, err
 	}
+	gracePeriod := cfg.GracePeriod
+	if gracePeriod <= 0 {
+		gracePeriod = defaultGracePeriod
+	}
 	return &Manager{
-		api:        api,
-		iceServers: iceServers,
-		udpConn:    udpConn,
-		tcpLn:      tcpLn,
-		rpEngine:   rpEngine,
-		sessions:   make(map[string]*consoleSession),
-		starting:   make(map[string]chan struct{}),
+		api:         api,
+		iceServers:  iceServers,
+		udpConn:     udpConn,
+		tcpLn:       tcpLn,
+		rpEngine:    rpEngine,
+		gracePeriod: gracePeriod,
+		sessions:    make(map[string]*consoleSession),
+		starting:    make(map[string]chan struct{}),
 	}, nil
 }

@@ -5,9 +5,9 @@
     ConsoleRecord,
     ControllerKind,
     ControllerProfile,
-    DiscoveredConsole,
     HealthResponse,
     ManualConsoleRequest,
+    SessionInfo,
     StreamSettings,
   } from './api/types';
   import type { ConnectedGamepadInfo } from './input/gamepad';
@@ -25,6 +25,10 @@
   }
 
   const SETTINGS_STORAGE_KEY = 'rplay_stream_settings_v1';
+  // How often the dashboard refreshes console power state and active sessions.
+  const LIVE_REFRESH_MS = 5_000;
+  // How often it checks whether the server now serves a newer web app.
+  const UPDATE_CHECK_MS = 60_000;
 
   function loadInitialSettings(): StreamSettings {
     if (typeof window !== 'undefined') {
@@ -45,6 +49,7 @@
               bitrate: parsed.bitrate,
               codec: parsed.codec === 'h265' ? 'h265' : 'h264',
               hdr: parsed.codec === 'h265' && Boolean(parsed.hdr),
+              keyboard: Boolean(parsed.keyboard),
             };
           }
         }
@@ -58,6 +63,7 @@
       bitrate: 0,
       codec: 'h264',
       hdr: false,
+      keyboard: false,
     };
   }
 
@@ -65,10 +71,15 @@
 
   let health = $state<HealthResponse | null>(null);
   let consoles = $state<ConsoleRecord[]>([]);
+  let sessions = $state<SessionInfo[]>([]);
   let profiles = $state<ControllerProfile[]>([]);
   let loading = $state(true);
   let discovering = $state(false);
   let errorMessage = $state<string | null>(null);
+
+  // The web app build this page loaded with, and whether the server has moved on.
+  let loadedBuild: string | null = null;
+  let updateAvailable = $state(false);
 
   let streamSettings = $state<StreamSettings>(loadInitialSettings());
   let activeConsole = $state<ConsoleRecord | null>(null);
@@ -135,14 +146,17 @@
     loading = true;
     errorMessage = null;
     try {
-      const [h, c, p] = await Promise.all([
+      const [h, c, p, s] = await Promise.all([
         apiClient.getHealth(),
         apiClient.listConsoles(),
         apiClient.listProfiles(),
+        apiClient.listSessions().catch(() => [] as SessionInfo[]),
       ]);
       health = h;
       consoles = c;
       profiles = p;
+      sessions = s;
+      noteServerBuild(h);
       applySavedProfiles(connectedGamepads, p);
     } catch (err) {
       errorMessage = err instanceof Error ? err.message : 'Failed to connect to RPlay server';
@@ -162,49 +176,59 @@
     };
   });
 
-  function mergeDiscovered(
-    existing: ConsoleRecord[],
-    discovered: Array<DiscoveredConsole | ConsoleRecord>
-  ): ConsoleRecord[] {
-    const byKey = new Map<string, ConsoleRecord>();
-    for (const item of existing) {
-      byKey.set(item.hostId || item.host || item.id, item);
-    }
-    for (const d of discovered) {
-      const key = d.hostId || d.host;
-      const prev = byKey.get(key);
-      if (prev) {
-        byKey.set(key, {
-          ...prev,
-          name: d.name || prev.name,
-          host: d.host || prev.host,
-          status: d.status,
-          systemVersion: d.systemVersion ?? prev.systemVersion,
-        });
-      } else {
-        const record: ConsoleRecord = {
-          id: ('id' in d && d.id) || d.hostId || d.host,
-          name: d.name,
-          host: d.host,
-          type: d.type,
-          hostId: d.hostId,
-          systemVersion: d.systemVersion,
-          status: d.status,
-          registered: 'registered' in d ? Boolean(d.registered) : false,
-        };
-        byKey.set(key, record);
+  // Keep console power state and active sessions current while the dashboard is
+  // showing. The server only probes consoles while someone is asking.
+  $effect(() => {
+    if (activeConsole) return;
+
+    const refresh = async (): Promise<void> => {
+      if (document.visibilityState !== 'visible' || loading || discovering) return;
+      try {
+        const [c, s] = await Promise.all([apiClient.listConsoles(), apiClient.listSessions()]);
+        consoles = c;
+        sessions = s;
+      } catch {
+        // The next tick retries; a server that stays down shows on Refresh.
       }
+    };
+
+    void refresh(); // straight away when returning from a stream
+    const timer = setInterval(() => void refresh(), LIVE_REFRESH_MS);
+    return () => clearInterval(timer);
+  });
+
+  // An installed PWA can stay open for days. After a server upgrade its code is
+  // older than the API it talks to, so offer a reload when the build changes.
+  function noteServerBuild(h: HealthResponse): void {
+    if (!h.build) return;
+    if (loadedBuild === null) {
+      loadedBuild = h.build;
+    } else if (h.build !== loadedBuild) {
+      updateAvailable = true;
     }
-    return Array.from(byKey.values());
   }
+
+  $effect(() => {
+    const check = (): void => {
+      if (document.visibilityState !== 'visible') return;
+      apiClient
+        .getHealth()
+        .then(noteServerBuild)
+        .catch(() => {});
+    };
+    const timer = setInterval(check, UPDATE_CHECK_MS);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  });
 
   async function handleDiscover(): Promise<void> {
     discovering = true;
     errorMessage = null;
     try {
-      const discovered = await apiClient.discoverConsoles();
-      const updatedList = await apiClient.listConsoles();
-      consoles = mergeDiscovered(updatedList, discovered);
+      consoles = await apiClient.discoverConsoles();
     } catch (err) {
       errorMessage = err instanceof Error ? err.message : 'LAN discovery failed';
     } finally {
@@ -217,13 +241,10 @@
     consoles = [...consoles.filter((c) => c.id !== created.id), created];
   }
 
+  // Errors propagate so the dashboard reports the real outcome next to the button.
   async function handleWake(record: ConsoleRecord): Promise<void> {
     errorMessage = null;
-    try {
-      await apiClient.wakeConsole(record.id);
-    } catch (err) {
-      errorMessage = err instanceof Error ? err.message : `Failed to wake ${record.name}`;
-    }
+    await apiClient.wakeConsole(record.id);
   }
 
   async function handleDelete(record: ConsoleRecord): Promise<void> {
@@ -276,11 +297,13 @@
   <Dashboard
     {health}
     {consoles}
+    {sessions}
     {profiles}
     {activeController}
     {loading}
     {discovering}
     {errorMessage}
+    {updateAvailable}
     bind:streamSettings
     onRefresh={loadAllData}
     onDiscover={handleDiscover}

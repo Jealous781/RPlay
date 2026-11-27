@@ -12,6 +12,7 @@ import {
   type TouchPoint,
 } from './canonical';
 import { GamepadPoller, type ConnectedGamepadInfo } from './gamepad';
+import { DeviceMotionSource } from './motion';
 import { parseGamepadIds } from './sdl_db';
 import { formatVidPid, WebHIDManager, type WebHIDDeviceInfo } from './webhid';
 
@@ -148,6 +149,9 @@ export class InputManager {
   private gamepadState: ControllerState = createNeutralState();
   private webhidState: ControllerState | null = null;
   private virtualState: ControllerState = createNeutralState();
+  // Phone motion sensors standing in for a controller IMU; null while off.
+  private motionState: ControllerState | null = null;
+  private motionSource: DeviceMotionSource | null = null;
   private pressedKeys = new Set<string>();
 
   private lastEmittedState: ControllerState = createNeutralState();
@@ -271,6 +275,9 @@ export class InputManager {
 
     this.gamepad.stop();
     this.stopVibration();
+    this.motionSource?.stop();
+    this.motionSource = null;
+    this.motionState = null;
     this.sendNeutralAndClear();
     await this.webhid.disconnectAll().catch(() => {});
   }
@@ -292,6 +299,45 @@ export class InputManager {
 
   setOnPhysicalActivity(cb: (() => void) | null): void {
     this.onPhysicalActivity = cb;
+  }
+
+  /**
+   * Uses this device's motion sensors as the controller's gyro and
+   * accelerometer. A controller that reports its own IMU (WebHID) still takes
+   * precedence. Enabling must happen inside a user gesture on iOS, which only
+   * shows its permission prompt then. Resolves to whether motion is now on.
+   */
+  async setDeviceMotionEnabled(enabled: boolean): Promise<boolean> {
+    if (!enabled) {
+      this.motionSource?.stop();
+      this.motionSource = null;
+      if (this.motionState) {
+        this.motionState = null;
+        this.emitIfChanged();
+      }
+      return false;
+    }
+    if (this.motionSource) return true;
+
+    const source = new DeviceMotionSource((imu) => {
+      if (this.motionSource !== source) return;
+      const state = this.motionState ?? createNeutralState();
+      state.hasImu = true;
+      state.gyroX = imu.gyroX;
+      state.gyroY = imu.gyroY;
+      state.gyroZ = imu.gyroZ;
+      state.accelX = imu.accelX;
+      state.accelY = imu.accelY;
+      state.accelZ = imu.accelZ;
+      this.motionState = state;
+      this.emitCurrent(false);
+    });
+    this.motionSource = source;
+    const started = await source.start();
+    if (!started && this.motionSource === source) {
+      this.motionSource = null;
+    }
+    return started && this.motionSource === source;
   }
 
   getVibrationSettings(): VibrationSettings {
@@ -520,6 +566,10 @@ export class InputManager {
     const sources: ControllerState[] = [this.gamepadState, this.virtualState, kb];
     if (this.webhidState) {
       sources.unshift(this.webhidState);
+    }
+    if (this.motionState) {
+      // Last, so a controller's own IMU wins over the phone's sensors.
+      sources.push(this.motionState);
     }
 
     for (const src of sources) {

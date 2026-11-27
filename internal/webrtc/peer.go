@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,18 +22,70 @@ import (
 )
 
 const (
-	disconnectGracePeriod = 20 * time.Second
-	inputDeadmanTimeout   = 500 * time.Millisecond
+	defaultGracePeriod  = 20 * time.Second
+	inputDeadmanTimeout = 500 * time.Millisecond
+	// statsInterval is how often console-side stream statistics go to the browser.
+	statsInterval = time.Second
+	// maxKeyboardText bounds text relayed to the console's text field.
+	maxKeyboardText = 4096
 )
 
-// ErrSessionNotFound is returned when an operation targets a console without an active session.
-var ErrSessionNotFound = errors.New("webrtc session not found")
+var (
+	// ErrSessionNotFound is returned when an operation targets a console without an active session.
+	ErrSessionNotFound = errors.New("webrtc session not found")
+	// ErrNotSessionOwner is returned when a signaling connection tries to resume or
+	// renegotiate a session that belongs to another connection.
+	ErrNotSessionOwner = errors.New("session is active on another connection")
+)
+
+// BusyError is returned by HandleStart when the console already has a live
+// session owned by another connection and the caller did not ask to take it over.
+type BusyError struct {
+	Owner string
+}
+
+func (e *BusyError) Error() string {
+	if e.Owner != "" {
+		return "console is in use by " + e.Owner
+	}
+	return "console is in use on another device"
+}
+
+// Owner identifies who started, or last took over, a session.
+type Owner struct {
+	Login string
+	Name  string
+}
+
+// Display returns the most readable form of the owner, or "" when unknown.
+func (o Owner) Display() string {
+	if o.Name != "" {
+		return o.Name
+	}
+	return o.Login
+}
+
+// StartRequest carries a browser's request to start streaming a console.
+type StartRequest struct {
+	Console  protocol.ConsoleRecord
+	Settings protocol.StreamSettings
+	SDPOffer string
+	// ConnID identifies the signaling (WebSocket) connection making the request.
+	ConnID string
+	// SessionID is set by a client re-attaching to a session it already owns.
+	SessionID string
+	// Takeover lets the caller claim a session that another connection is using.
+	Takeover bool
+	Owner    Owner
+	Send     func(SignalingEvent)
+}
 
 // SignalingEvent represents an outbound WebSocket signaling message sent to the browser.
 type SignalingEvent struct {
 	Type      string                   `json:"type"`
 	SDPAnswer string                   `json:"sdpAnswer,omitempty"`
 	SessionID string                   `json:"sessionId,omitempty"`
+	Resumed   bool                     `json:"resumed,omitempty"`
 	Candidate *webrtc.ICECandidateInit `json:"candidate,omitempty"`
 	State     string                   `json:"state,omitempty"`
 	Message   string                   `json:"message,omitempty"`
@@ -42,6 +95,34 @@ type controlClientMessage struct {
 	Type    string `json:"type"`
 	TS      int64  `json:"ts,omitempty"`
 	Enabled *bool  `json:"enabled,omitempty"`
+	// PIN answers a loginPinRequest.
+	PIN string `json:"pin,omitempty"`
+	// Action and Text drive the console's text field: "text", "accept" or "reject".
+	Action string `json:"action,omitempty"`
+	Text   string `json:"text,omitempty"`
+}
+
+// controlLoginPINRequest tells the browser the console profile wants its passcode.
+type controlLoginPINRequest struct {
+	Type      string `json:"type"`
+	Incorrect bool   `json:"incorrect"`
+}
+
+// controlKeyboardMessage mirrors the console's text field: event is "open", "text" or "close".
+type controlKeyboardMessage struct {
+	Type  string `json:"type"`
+	Event string `json:"event"`
+	Text  string `json:"text"`
+}
+
+// controlStatsMessage carries console → server stream statistics for the HUD.
+type controlStatsMessage struct {
+	Type            string  `json:"type"`
+	BitrateKbps     int     `json:"bitrateKbps"`
+	PacketLossPct   float64 `json:"packetLossPct"`
+	FramesLost      uint64  `json:"framesLost"`
+	FramesRecovered uint64  `json:"framesRecovered"`
+	RTTMs           float64 `json:"rttMs"`
 }
 
 type controlPongMessage struct {
@@ -70,13 +151,15 @@ type controlLEDMessage struct {
 }
 
 // Manager coordinates active WebRTC PeerConnections and Remote Play sessions
-// across consoles, including 20-second disconnect grace periods.
+// across consoles, including the grace period that follows a disconnect.
 type Manager struct {
 	api        *webrtc.API
 	iceServers []webrtc.ICEServer
 	udpConn    net.PacketConn
 	tcpLn      net.Listener
 	rpEngine   remoteplay.Engine
+	// gracePeriod is how long a session outlives its last working connection.
+	gracePeriod time.Duration
 
 	mu       sync.Mutex
 	sessions map[string]*consoleSession
@@ -90,18 +173,27 @@ type consoleSession struct {
 	id         string
 	consoleID  string
 	settings   protocol.StreamSettings
+	owner      Owner
+	startedAt  time.Time
 	rpSession  remoteplay.Session
 	sessionCtx context.Context
 	cancelCtx  context.CancelFunc
 
-	isHEVC         bool
-	h264           *H264Processor
-	h265           *H265Processor
-	videoTrack     *webrtc.TrackLocalStaticSample
-	audioTrack     *webrtc.TrackLocalStaticSample
+	isHEVC     bool
+	h264       *H264Processor
+	h265       *H265Processor
+	videoTrack *webrtc.TrackLocalStaticSample
+	audioTrack *webrtc.TrackLocalStaticSample
 
-	pc             *webrtc.PeerConnection
-	connID         string
+	pc *webrtc.PeerConnection
+	// pcGen counts PeerConnection attachments. Callbacks from a PeerConnection
+	// capture the generation they belong to and are ignored once it is replaced.
+	pcGen uint64
+	// connID is the signaling connection that currently owns the session. It
+	// changes when a client reconnects its WebSocket while pc stays the same.
+	connID string
+	// send delivers signaling events to the owner; nil while no connection owns
+	// the session (the grace period after a disconnect).
 	send           func(SignalingEvent)
 	controlDC      *webrtc.DataChannel
 	videoDC        *webrtc.DataChannel
@@ -113,6 +205,14 @@ type consoleSession struct {
 	graceGen     uint64
 	deadmanTimer *time.Timer
 	deadmanGen   uint64
+
+	// Prompts the console is waiting on. They are replayed whenever a control
+	// channel opens, so a browser that connects or reconnects after the console
+	// asked still sees them.
+	pinRequested bool
+	pinIncorrect bool
+	keyboardOpen bool
+	keyboardText string
 
 	stopped bool
 }
@@ -150,19 +250,17 @@ func (m *Manager) Close() error {
 	return errors.Join(errs...)
 }
 
-// HandleStart starts a new Remote Play session for the console or reattaches
-// a new PeerConnection to an existing session (for example during the 20s grace period).
-func (m *Manager) HandleStart(
-	ctx context.Context,
-	console protocol.ConsoleRecord,
-	settings protocol.StreamSettings,
-	sdpOffer string,
-	connID string,
-	send func(SignalingEvent),
-) error {
-	if sdpOffer == "" {
+// HandleStart starts a new Remote Play session for the console, or attaches a
+// new PeerConnection to the existing one. An existing session is only handed to
+// a different connection when its owner is gone (grace period), the caller
+// proves ownership with the session ID, or the caller asks to take it over.
+func (m *Manager) HandleStart(ctx context.Context, req StartRequest) error {
+	if req.SDPOffer == "" {
 		return errors.New("sdpOffer is required")
 	}
+	console := req.Console
+	settings := req.Settings
+	send := req.Send
 
 	// Serialize concurrent start attempts for the same console ID.
 	for {
@@ -183,7 +281,18 @@ func (m *Manager) HandleStart(
 		existing := m.sessions[console.ID]
 		if existing != nil && !existing.isStopped() {
 			m.mu.Unlock()
-			return m.reattachSession(existing, connID, sdpOffer, send)
+			reuse, err := admitToExisting(existing, req)
+			if err != nil {
+				return err
+			}
+			if reuse {
+				return m.reattachSession(existing, req)
+			}
+			// Stream settings are fixed for the life of a Remote Play session, so
+			// a request for different ones ends this session and starts another.
+			m.removeSession(console.ID, existing)
+			existing.stopAndClose(true)
+			continue
 		}
 		doneCh := make(chan struct{})
 		m.starting[console.ID] = doneCh
@@ -254,6 +363,8 @@ func (m *Manager) HandleStart(
 		id:             uuid.NewString(),
 		consoleID:      console.ID,
 		settings:       settings,
+		owner:          req.Owner,
+		startedAt:      time.Now(),
 		sessionCtx:     sessionCtx,
 		cancelCtx:      cancelCtx,
 		isHEVC:         isHEVC,
@@ -319,6 +430,28 @@ func (m *Manager) HandleStart(
 		OnEvent: func(state string, reason string) {
 			m.handleRemotePlayEvent(console.ID, cs, state, reason)
 		},
+		OnLoginPINRequest: func(incorrect bool) {
+			cs.mu.Lock()
+			cs.pinRequested = true
+			cs.pinIncorrect = incorrect
+			cs.mu.Unlock()
+			cs.sendControlJSON(controlLoginPINRequest{Type: "loginPinRequest", Incorrect: incorrect})
+		},
+		OnKeyboard: func(ev remoteplay.KeyboardEvent) {
+			cs.mu.Lock()
+			switch ev.Kind {
+			case remoteplay.KeyboardOpen:
+				cs.keyboardOpen = true
+				cs.keyboardText = ev.Text
+			case remoteplay.KeyboardText:
+				cs.keyboardText = ev.Text
+			default:
+				cs.keyboardOpen = false
+				cs.keyboardText = ""
+			}
+			cs.mu.Unlock()
+			cs.sendControlJSON(controlKeyboardMessage{Type: "keyboard", Event: ev.Kind, Text: ev.Text})
+		},
 	}
 
 	rpSession, err := m.rpEngine.StartSession(sessionCtx, remoteplay.SessionConfig{
@@ -333,10 +466,20 @@ func (m *Manager) HandleStart(
 
 	cs.mu.Lock()
 	cs.rpSession = rpSession
+	endedDuringStartup := cs.stopped
 	cs.mu.Unlock()
+	if endedDuringStartup {
+		// The engine reported a terminal event before the session was registered;
+		// nothing else holds it, so release it here.
+		_ = rpSession.Stop()
+		return errors.New("remote play session ended during startup")
+	}
+	go cs.runStatsLoop()
 
-	if err := m.attachPeerConnection(cs, connID, sdpOffer, send); err != nil {
+	if err := m.attachPeerConnection(cs, req.ConnID, req.SDPOffer, send, false); err != nil {
 		cs.stopAndClose(true)
+		// stopAndClose is a no-op if a terminal event already stopped the session.
+		_ = rpSession.Stop()
 		return err
 	}
 
@@ -352,19 +495,74 @@ func (m *Manager) HandleStart(
 	return nil
 }
 
-func (m *Manager) reattachSession(
-	cs *consoleSession,
-	connID string,
-	sdpOffer string,
-	send func(SignalingEvent),
-) error {
-	if send != nil {
-		send(SignalingEvent{Type: "status", State: "connecting"})
+// admitToExisting decides whether req may use the console's live session.
+// It returns reuse=false with a nil error when the caller is allowed in but
+// asked for different stream settings, so the session has to be restarted.
+func admitToExisting(cs *consoleSession, req StartRequest) (reuse bool, err error) {
+	cs.mu.Lock()
+	sameOwner := req.SessionID != "" && req.SessionID == cs.id
+	sameConn := cs.send != nil && cs.connID == req.ConnID
+	orphaned := cs.send == nil
+	prevSend := cs.send
+	prevOwner := cs.owner
+	sameSettings := sameStreamSettings(cs.settings, req.Settings)
+	cs.mu.Unlock()
+
+	if !sameOwner && !sameConn && !orphaned {
+		if !req.Takeover {
+			return false, &BusyError{Owner: prevOwner.Display()}
+		}
+		prevSend(SignalingEvent{
+			Type:    "status",
+			State:   "superseded",
+			Message: "This session was taken over from another device",
+		})
 	}
-	if err := m.attachPeerConnection(cs, connID, sdpOffer, send); err != nil {
+	return sameSettings, nil
+}
+
+// sameStreamSettings reports whether two settings produce the same stream,
+// applying the defaults the engines use for empty fields.
+func sameStreamSettings(a, b protocol.StreamSettings) bool {
+	norm := func(s protocol.StreamSettings) protocol.StreamSettings {
+		s.Codec = strings.ToLower(strings.TrimSpace(s.Codec))
+		if s.Codec != "h265" {
+			s.Codec = "h264"
+			s.HDR = false
+		}
+		s.Resolution = strings.ToLower(strings.TrimSpace(s.Resolution))
+		if s.Resolution == "" {
+			s.Resolution = "1080p"
+		}
+		if s.FPS != 30 {
+			s.FPS = 60
+		}
+		if s.Bitrate < 0 {
+			s.Bitrate = 0
+		}
+		return s
+	}
+	// Keyboard is compared as-is: it is negotiated when the session connects.
+	return norm(a) == norm(b)
+}
+
+func (m *Manager) removeSession(consoleID string, cs *consoleSession) {
+	m.mu.Lock()
+	if m.sessions[consoleID] == cs {
+		delete(m.sessions, consoleID)
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) reattachSession(cs *consoleSession, req StartRequest) error {
+	if req.Send != nil {
+		req.Send(SignalingEvent{Type: "status", State: "connecting"})
+	}
+	if err := m.attachPeerConnection(cs, req.ConnID, req.SDPOffer, req.Send, true); err != nil {
 		return err
 	}
 	cs.mu.Lock()
+	cs.owner = req.Owner
 	rp := cs.rpSession
 	cs.mu.Unlock()
 	if rp != nil {
@@ -373,11 +571,50 @@ func (m *Manager) reattachSession(
 	return nil
 }
 
-// HandleICERestart performs an ICE restart on an active PeerConnection or
-// attaches a fresh PeerConnection to a session still inside its grace period.
+// HandleResume re-associates a new signaling connection with a session the
+// client already owns, identified by the session ID from its answer. The
+// PeerConnection is left untouched: media and data channels run over WebRTC and
+// usually survive a dropped WebSocket.
+func (m *Manager) HandleResume(consoleID, connID, sessionID string, send func(SignalingEvent)) error {
+	cs := m.getSession(consoleID)
+	if cs == nil || cs.isStopped() {
+		return ErrSessionNotFound
+	}
+
+	cs.mu.Lock()
+	if cs.stopped {
+		cs.mu.Unlock()
+		return ErrSessionNotFound
+	}
+	if sessionID == "" || sessionID != cs.id {
+		cs.mu.Unlock()
+		return ErrNotSessionOwner
+	}
+	cs.connID = connID
+	cs.send = send
+	connected := cs.pc != nil && cs.pc.ConnectionState() == webrtc.PeerConnectionStateConnected
+	if connected {
+		cs.cancelGraceLocked()
+	}
+	cs.mu.Unlock()
+
+	if send != nil {
+		if connected {
+			send(SignalingEvent{Type: "status", State: "streaming"})
+		} else {
+			send(SignalingEvent{Type: "status", State: "grace", Message: "waiting for media to reconnect"})
+		}
+	}
+	return nil
+}
+
+// HandleICERestart renegotiates the session's existing PeerConnection with a
+// fresh offer from its owner. If that PeerConnection is already gone it asks
+// the client to rebuild its side with a "reset" event instead.
 func (m *Manager) HandleICERestart(
 	consoleID string,
 	connID string,
+	sessionID string,
 	sdpOffer string,
 	send func(SignalingEvent),
 ) error {
@@ -391,26 +628,36 @@ func (m *Manager) HandleICERestart(
 	}
 
 	cs.mu.Lock()
-	cs.cancelGraceLocked()
-	canRenegotiate := cs.pc != nil &&
-		cs.connID == connID &&
-		cs.pc.ConnectionState() != webrtc.PeerConnectionStateClosed &&
-		cs.pc.ConnectionState() != webrtc.PeerConnectionStateFailed
-	pc := cs.pc
-	rp := cs.rpSession
+	if cs.connID != connID && (sessionID == "" || sessionID != cs.id) {
+		cs.mu.Unlock()
+		return ErrNotSessionOwner
+	}
+	cs.connID = connID
 	if send != nil {
 		cs.send = send
 	}
+	pc := cs.pc
+	alive := false
+	if pc != nil {
+		switch pc.ConnectionState() {
+		case webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateFailed:
+		case webrtc.PeerConnectionStateConnected:
+			// No state change will follow if the restart succeeds, so a grace
+			// timer started by a dropped WebSocket has to be cancelled here.
+			cs.cancelGraceLocked()
+			alive = true
+		default:
+			alive = true
+		}
+	}
+	rp := cs.rpSession
 	activeSend := cs.send
-	sessionID := cs.id
+	ownSessionID := cs.id
 	cs.mu.Unlock()
 
-	if !canRenegotiate {
-		if err := m.attachPeerConnection(cs, connID, sdpOffer, activeSend); err != nil {
-			return err
-		}
-		if rp != nil {
-			rp.RequestKeyframe()
+	if !alive {
+		if activeSend != nil {
+			activeSend(SignalingEvent{Type: "reset"})
 		}
 		return nil
 	}
@@ -419,19 +666,58 @@ func (m *Manager) HandleICERestart(
 	if err != nil {
 		return err
 	}
-	cs.flushPendingICELocked(pc)
+	cs.flushPendingICE(pc)
 
 	if activeSend != nil {
 		activeSend(SignalingEvent{
 			Type:      "answer",
 			SDPAnswer: answerSDP,
-			SessionID: sessionID,
+			SessionID: ownSessionID,
+			Resumed:   true,
 		})
 	}
 	if rp != nil {
 		rp.RequestKeyframe()
 	}
 	return nil
+}
+
+// Sessions returns a snapshot of the live sessions for display. It never
+// includes the session ID, which acts as the owner's resume credential.
+func (m *Manager) Sessions() []protocol.SessionInfo {
+	m.mu.Lock()
+	list := make([]*consoleSession, 0, len(m.sessions))
+	for _, cs := range m.sessions {
+		list = append(list, cs)
+	}
+	m.mu.Unlock()
+
+	out := make([]protocol.SessionInfo, 0, len(list))
+	for _, cs := range list {
+		cs.mu.Lock()
+		if cs.stopped {
+			cs.mu.Unlock()
+			continue
+		}
+		state := "connecting"
+		switch {
+		case cs.graceTimer != nil:
+			state = "reconnecting"
+		case cs.pc != nil && cs.pc.ConnectionState() == webrtc.PeerConnectionStateConnected:
+			state = "streaming"
+		}
+		out = append(out, protocol.SessionInfo{
+			ConsoleID: cs.consoleID,
+			State:     state,
+			Attached:  cs.send != nil,
+			Owner:     cs.owner.Display(),
+			StartedAt: cs.startedAt,
+			Settings:  cs.settings,
+		})
+		cs.mu.Unlock()
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ConsoleID < out[j].ConsoleID })
+	return out
 }
 
 // HandleICECandidate adds a trickled ICE candidate from the browser to the active PeerConnection.
@@ -503,6 +789,13 @@ func (m *Manager) HandleStop(consoleID string, connID string) {
 	}
 }
 
+// HasSession reports whether the console has a live session, which implies the
+// console is powered on.
+func (m *Manager) HasSession(consoleID string) bool {
+	cs := m.getSession(consoleID)
+	return cs != nil && !cs.isStopped()
+}
+
 func (m *Manager) getSession(consoleID string) *consoleSession {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -514,6 +807,7 @@ func (m *Manager) attachPeerConnection(
 	connID string,
 	sdpOffer string,
 	send func(SignalingEvent),
+	resumed bool,
 ) error {
 	pc, err := m.api.NewPeerConnection(webrtc.Configuration{
 		ICEServers: m.iceServers,
@@ -546,6 +840,8 @@ func (m *Manager) attachPeerConnection(
 	oldControlDC := cs.controlDC
 	oldVideoDC := cs.videoDC
 	cs.pc = pc
+	cs.pcGen++
+	gen := cs.pcGen
 	cs.controlDC = nil
 	cs.videoDC = nil
 	cs.connID = connID
@@ -588,7 +884,7 @@ func (m *Manager) attachPeerConnection(
 			return
 		}
 		iceMu.Unlock()
-		cs.emitIfActive(connID, SignalingEvent{
+		cs.emitIfActive(gen, SignalingEvent{
 			Type:      "ice",
 			Candidate: &cand,
 		})
@@ -598,7 +894,7 @@ func (m *Manager) attachPeerConnection(
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
 			cs.mu.Lock()
-			if cs.stopped || cs.connID != connID {
+			if cs.stopped || cs.pcGen != gen {
 				cs.mu.Unlock()
 				return
 			}
@@ -615,7 +911,7 @@ func (m *Manager) attachPeerConnection(
 			webrtc.PeerConnectionStateFailed,
 			webrtc.PeerConnectionStateClosed:
 			cs.mu.Lock()
-			if cs.stopped || cs.connID != connID {
+			if cs.stopped || cs.pcGen != gen {
 				cs.mu.Unlock()
 				return
 			}
@@ -627,14 +923,14 @@ func (m *Manager) attachPeerConnection(
 				activeSend(SignalingEvent{
 					Type:    "status",
 					State:   "grace",
-					Message: "connection interrupted; waiting up to 20s for reconnect",
+					Message: fmt.Sprintf("connection interrupted; waiting up to %s for reconnect", m.gracePeriod),
 				})
 			}
 		}
 	})
 
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-		cs.attachDataChannel(dc, connID)
+		cs.attachDataChannel(dc, gen)
 	})
 
 	answerSDP, err := negotiateOffer(pc, sdpOffer)
@@ -647,13 +943,14 @@ func (m *Manager) attachPeerConnection(
 		cs.mu.Unlock()
 		return err
 	}
-	cs.flushPendingICELocked(pc)
+	cs.flushPendingICE(pc)
 
 	if send != nil {
 		send(SignalingEvent{
 			Type:      "answer",
 			SDPAnswer: answerSDP,
 			SessionID: sessionID,
+			Resumed:   resumed,
 		})
 	}
 
@@ -665,7 +962,7 @@ func (m *Manager) attachPeerConnection(
 
 	for i := range queuedICE {
 		cand := queuedICE[i]
-		cs.emitIfActive(connID, SignalingEvent{
+		cs.emitIfActive(gen, SignalingEvent{
 			Type:      "ice",
 			Candidate: &cand,
 		})
@@ -697,7 +994,7 @@ func negotiateOffer(pc *webrtc.PeerConnection, sdpOffer string) (string, error) 
 	return localDesc.SDP, nil
 }
 
-func (cs *consoleSession) flushPendingICELocked(pc *webrtc.PeerConnection) {
+func (cs *consoleSession) flushPendingICE(pc *webrtc.PeerConnection) {
 	cs.mu.Lock()
 	pending := cs.pendingICE
 	cs.pendingICE = nil
@@ -708,7 +1005,7 @@ func (cs *consoleSession) flushPendingICELocked(pc *webrtc.PeerConnection) {
 	}
 }
 
-func (cs *consoleSession) attachDataChannel(dc *webrtc.DataChannel, connID string) {
+func (cs *consoleSession) attachDataChannel(dc *webrtc.DataChannel, gen uint64) {
 	switch dc.Label() {
 	case "input":
 		var seqMu sync.Mutex
@@ -731,12 +1028,12 @@ func (cs *consoleSession) attachDataChannel(dc *webrtc.DataChannel, connID strin
 			seqMu.Unlock()
 
 			cs.mu.Lock()
-			if cs.stopped || cs.connID != connID || cs.rpSession == nil {
+			if cs.stopped || cs.pcGen != gen || cs.rpSession == nil {
 				cs.mu.Unlock()
 				return
 			}
 			rp := cs.rpSession
-			cs.resetDeadmanLocked(connID)
+			cs.resetDeadmanLocked(gen)
 			cs.mu.Unlock()
 
 			rp.SetControllerState(state)
@@ -744,7 +1041,7 @@ func (cs *consoleSession) attachDataChannel(dc *webrtc.DataChannel, connID strin
 
 		dc.OnClose(func() {
 			cs.mu.Lock()
-			if !cs.stopped && cs.connID == connID {
+			if !cs.stopped && cs.pcGen == gen {
 				cs.zeroControllerLocked()
 			}
 			cs.mu.Unlock()
@@ -753,10 +1050,21 @@ func (cs *consoleSession) attachDataChannel(dc *webrtc.DataChannel, connID strin
 	case "control":
 		dc.OnOpen(func() {
 			cs.mu.Lock()
-			if !cs.stopped && cs.connID == connID {
-				cs.controlDC = dc
+			if cs.stopped || cs.pcGen != gen {
+				cs.mu.Unlock()
+				return
 			}
+			cs.controlDC = dc
+			pinRequested, pinIncorrect := cs.pinRequested, cs.pinIncorrect
+			keyboardOpen, keyboardText := cs.keyboardOpen, cs.keyboardText
 			cs.mu.Unlock()
+
+			if pinRequested {
+				cs.sendControlJSON(controlLoginPINRequest{Type: "loginPinRequest", Incorrect: pinIncorrect})
+			}
+			if keyboardOpen {
+				cs.sendControlJSON(controlKeyboardMessage{Type: "keyboard", Event: remoteplay.KeyboardOpen, Text: keyboardText})
+			}
 		})
 
 		dc.OnClose(func() {
@@ -773,7 +1081,7 @@ func (cs *consoleSession) attachDataChannel(dc *webrtc.DataChannel, connID strin
 				return
 			}
 			cs.mu.Lock()
-			if cs.stopped || cs.connID != connID {
+			if cs.stopped || cs.pcGen != gen {
 				cs.mu.Unlock()
 				return
 			}
@@ -801,6 +1109,29 @@ func (cs *consoleSession) attachDataChannel(dc *webrtc.DataChannel, connID strin
 				if rp != nil && req.Enabled != nil {
 					_ = rp.SetMicMuted(!*req.Enabled)
 				}
+			case "loginPin":
+				if rp == nil || req.PIN == "" {
+					break
+				}
+				// The console answers with "streaming" or another request.
+				cs.mu.Lock()
+				cs.pinRequested = false
+				cs.mu.Unlock()
+				_ = rp.SetLoginPIN(req.PIN)
+			case "keyboard":
+				if rp == nil {
+					break
+				}
+				switch req.Action {
+				case "text":
+					if len(req.Text) <= maxKeyboardText {
+						_ = rp.KeyboardSetText(req.Text)
+					}
+				case "accept":
+					_ = rp.KeyboardAccept()
+				case "reject":
+					_ = rp.KeyboardReject()
+				}
 			}
 		})
 
@@ -810,7 +1141,7 @@ func (cs *consoleSession) attachDataChannel(dc *webrtc.DataChannel, connID strin
 				return
 			}
 			cs.mu.Lock()
-			if cs.stopped || cs.connID != connID || cs.rpSession == nil {
+			if cs.stopped || cs.pcGen != gen || cs.rpSession == nil {
 				cs.mu.Unlock()
 				return
 			}
@@ -823,7 +1154,7 @@ func (cs *consoleSession) attachDataChannel(dc *webrtc.DataChannel, connID strin
 	case "video":
 		dc.OnOpen(func() {
 			cs.mu.Lock()
-			if cs.stopped || cs.connID != connID {
+			if cs.stopped || cs.pcGen != gen {
 				cs.mu.Unlock()
 				return
 			}
@@ -846,20 +1177,20 @@ func (cs *consoleSession) attachDataChannel(dc *webrtc.DataChannel, connID strin
 	}
 }
 
-func (cs *consoleSession) resetDeadmanLocked(connID string) {
+func (cs *consoleSession) resetDeadmanLocked(pcGen uint64) {
 	cs.deadmanGen++
 	gen := cs.deadmanGen
 	if cs.deadmanTimer != nil {
 		cs.deadmanTimer.Stop()
 	}
 	cs.deadmanTimer = time.AfterFunc(inputDeadmanTimeout, func() {
-		cs.onDeadmanTimeout(connID, gen)
+		cs.onDeadmanTimeout(pcGen, gen)
 	})
 }
 
-func (cs *consoleSession) onDeadmanTimeout(connID string, gen uint64) {
+func (cs *consoleSession) onDeadmanTimeout(pcGen uint64, gen uint64) {
 	cs.mu.Lock()
-	if cs.stopped || cs.connID != connID || cs.deadmanGen != gen {
+	if cs.stopped || cs.pcGen != pcGen || cs.deadmanGen != gen {
 		cs.mu.Unlock()
 		return
 	}
@@ -888,7 +1219,7 @@ func (cs *consoleSession) startGraceLocked(m *Manager) {
 	cs.graceGen++
 	gen := cs.graceGen
 	consoleID := cs.consoleID
-	cs.graceTimer = time.AfterFunc(disconnectGracePeriod, func() {
+	cs.graceTimer = time.AfterFunc(m.gracePeriod, func() {
 		m.expireGrace(consoleID, cs, gen)
 	})
 }
@@ -944,16 +1275,23 @@ func (m *Manager) handleRemotePlayEvent(consoleID string, cs *consoleSession, st
 		cs.mu.Unlock()
 		return
 	}
+	if state == "streaming" {
+		// The console only starts streaming once any login PIN was accepted.
+		cs.pinRequested = false
+	}
 	send := cs.send
+	rp := cs.rpSession
 	cs.mu.Unlock()
 
 	if terminal {
-		m.mu.Lock()
-		if m.sessions[consoleID] == cs {
-			delete(m.sessions, consoleID)
-		}
-		m.mu.Unlock()
+		m.removeSession(consoleID, cs)
 		cs.stopAndClose(false)
+		if rp != nil {
+			// The engine session has ended but still holds threads and memory
+			// until Stop joins it. Stop must not run on this goroutine: engines
+			// may deliver the event from inside their own shutdown path.
+			go func() { _ = rp.Stop() }()
+		}
 	}
 
 	if send != nil {
@@ -1013,6 +1351,38 @@ func (cs *consoleSession) sendControlJSON(msg any) {
 	_ = dc.SendText(string(payload))
 }
 
+// runStatsLoop relays console-side stream statistics to the browser while the
+// session lives and a control channel is open.
+func (cs *consoleSession) runStatsLoop() {
+	ticker := time.NewTicker(statsInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-cs.sessionCtx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		cs.mu.Lock()
+		rp := cs.rpSession
+		listening := !cs.stopped && cs.controlDC != nil
+		cs.mu.Unlock()
+		if rp == nil || !listening {
+			continue
+		}
+
+		st := rp.Stats()
+		cs.sendControlJSON(controlStatsMessage{
+			Type:            "stats",
+			BitrateKbps:     int(st.BitrateMbps*1000 + 0.5),
+			PacketLossPct:   float64(int(st.PacketLossPct*100+0.5)) / 100,
+			FramesLost:      st.FramesLost,
+			FramesRecovered: st.FramesRecovered,
+			RTTMs:           float64(int(st.RTTMs*10+0.5)) / 10,
+		})
+	}
+}
+
 func (cs *consoleSession) sendRumble(left, right uint8) {
 	cs.sendControlJSON(controlRumbleMessage{
 		Type:  "rumble",
@@ -1047,9 +1417,9 @@ func (cs *consoleSession) sendLED(r, g, b uint8) {
 	})
 }
 
-func (cs *consoleSession) emitIfActive(connID string, ev SignalingEvent) {
+func (cs *consoleSession) emitIfActive(gen uint64, ev SignalingEvent) {
 	cs.mu.Lock()
-	if cs.stopped || cs.connID != connID || cs.send == nil {
+	if cs.stopped || cs.pcGen != gen || cs.send == nil {
 		cs.mu.Unlock()
 		return
 	}

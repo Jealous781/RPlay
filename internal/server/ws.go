@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	pionwebrtc "github.com/pion/webrtc/v4"
 
 	"rplay/internal/protocol"
+	"rplay/internal/tailscale"
 	"rplay/internal/webrtc"
 )
 
@@ -24,7 +26,28 @@ type wsClientMessage struct {
 	Type      string                       `json:"type"`
 	Settings  protocol.StreamSettings      `json:"settings,omitempty"`
 	SDPOffer  string                       `json:"sdpOffer,omitempty"`
+	SessionID string                       `json:"sessionId,omitempty"`
+	Takeover  bool                         `json:"takeover,omitempty"`
 	Candidate *pionwebrtc.ICECandidateInit `json:"candidate,omitempty"`
+}
+
+// signalingError maps a session manager error to the status event sent to the
+// browser. "busy" asks the user whether to take over, "superseded" and "ended"
+// tell the client its session is gone, and "error" covers everything else.
+func signalingError(err error) webrtc.SignalingEvent {
+	ev := webrtc.SignalingEvent{Type: "status", State: "error", Message: err.Error()}
+	var busy *webrtc.BusyError
+	switch {
+	case errors.As(err, &busy):
+		ev.State = "busy"
+	case errors.Is(err, webrtc.ErrSessionNotFound):
+		ev.State = "ended"
+		ev.Message = "The Remote Play session is no longer active"
+	case errors.Is(err, webrtc.ErrNotSessionOwner):
+		ev.State = "superseded"
+		ev.Message = "This session is active on another device"
+	}
+	return ev
 }
 
 func (s *server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
@@ -34,8 +57,10 @@ func (s *server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Accept verifies that a browser's Origin matches the Host header (or one of
+	// the configured origins), which blocks cross-site WebSocket hijacking.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		OriginPatterns: s.opts.AllowedOrigins,
 	})
 	if err != nil {
 		return
@@ -59,6 +84,10 @@ func (s *server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	connID := uuid.NewString()
+	var owner webrtc.Owner
+	if login, name, _, ok := tailscale.UserFromContext(ctx); ok {
+		owner = webrtc.Owner{Login: login, Name: name}
+	}
 	sendCh := make(chan webrtc.SignalingEvent, 128)
 	writerDone := make(chan struct{})
 
@@ -111,11 +140,7 @@ func (s *server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 
 		var msg wsClientMessage
 		if err := json.Unmarshal(data, &msg); err != nil {
-			sendFn(webrtc.SignalingEvent{
-				Type:    "status",
-				State:   "error",
-				Message: "invalid signaling message",
-			})
+			// Not fatal for the stream: media does not depend on this message.
 			continue
 		}
 
@@ -130,44 +155,39 @@ func (s *server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 				})
 				continue
 			}
-			if err := s.opts.WebRTC.HandleStart(ctx, rec, msg.Settings, msg.SDPOffer, connID, sendFn); err != nil {
-				sendFn(webrtc.SignalingEvent{
-					Type:    "status",
-					State:   "error",
-					Message: err.Error(),
-				})
+			err := s.opts.WebRTC.HandleStart(ctx, webrtc.StartRequest{
+				Console:   rec,
+				Settings:  msg.Settings,
+				SDPOffer:  msg.SDPOffer,
+				ConnID:    connID,
+				SessionID: msg.SessionID,
+				Takeover:  msg.Takeover,
+				Owner:     owner,
+				Send:      sendFn,
+			})
+			if err != nil {
+				sendFn(signalingError(err))
+			}
+
+		case "resume":
+			if err := s.opts.WebRTC.HandleResume(consoleID, connID, msg.SessionID, sendFn); err != nil {
+				sendFn(signalingError(err))
 			}
 
 		case "ice":
 			if msg.Candidate != nil {
-				if err := s.opts.WebRTC.HandleICECandidate(consoleID, connID, *msg.Candidate); err != nil {
-					sendFn(webrtc.SignalingEvent{
-						Type:    "status",
-						State:   "error",
-						Message: err.Error(),
-					})
-				}
+				// A candidate the stack rejects is not fatal; others may still connect.
+				_ = s.opts.WebRTC.HandleICECandidate(consoleID, connID, *msg.Candidate)
 			}
 
 		case "iceRestart":
-			if err := s.opts.WebRTC.HandleICERestart(consoleID, connID, msg.SDPOffer, sendFn); err != nil {
-				sendFn(webrtc.SignalingEvent{
-					Type:    "status",
-					State:   "error",
-					Message: err.Error(),
-				})
+			if err := s.opts.WebRTC.HandleICERestart(consoleID, connID, msg.SessionID, msg.SDPOffer, sendFn); err != nil {
+				sendFn(signalingError(err))
 			}
 
 		case "stop":
 			explicitStop = true
 			s.opts.WebRTC.HandleStop(consoleID, connID)
-
-		default:
-			sendFn(webrtc.SignalingEvent{
-				Type:    "status",
-				State:   "error",
-				Message: "unknown signaling message type",
-			})
 		}
 	}
 

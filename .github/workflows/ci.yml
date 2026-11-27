@@ -30,22 +30,36 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
-      - run: go vet ./cmd/... ./internal/... ./web/...
-      - run: go test -v ./cmd/... ./internal/... ./web/...
+      - name: gofmt
+        run: test -z "$(gofmt -l cmd internal web)" || (gofmt -l cmd internal web; exit 1)
+      - run: go vet ./...
+      - run: go test -race ./...
 
-  docker-multiarch:
-    name: Multi-Arch Docker Build (amd64 + arm64)
-    runs-on: ubuntu-latest
+  docker:
+    name: Docker Build (${{ matrix.platform }})
     needs: [frontend, backend]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          # Built natively. Without an arm64 runner on your plan, set the repository
+          # variable ARM64_RUNNER to "ubuntu-24.04" to fall back to emulation.
+          - platform: linux/arm64
+            runner: ${{ vars.ARM64_RUNNER || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: docker/setup-qemu-action@v3
+      - name: Set up emulation (only when not on a native runner)
+        if: matrix.platform == 'linux/arm64' && runner.arch != 'ARM64'
+        uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ matrix.platform }}
           push: false
           tags: rplay:ci

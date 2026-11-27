@@ -3,6 +3,7 @@ package tailscale
 import (
 	"context"
 	"encoding/json"
+	"mime"
 	"net"
 	"net/http"
 	"strings"
@@ -17,6 +18,9 @@ const (
 	headerUserLogin      = "Tailscale-User-Login"
 	headerUserName       = "Tailscale-User-Name"
 	headerUserProfilePic = "Tailscale-User-Profile-Pic"
+	// headerFunnelRequest is set by Tailscale Serve on requests that arrived from
+	// the public internet through Funnel. Those carry no user identity.
+	headerFunnelRequest = "Tailscale-Funnel-Request"
 )
 
 var cgnatNet = func() *net.IPNet {
@@ -42,8 +46,12 @@ type Config struct {
 	ExplicitIP   string
 	Mode         string
 	AllowedUsers []string
-	SocketPath   string
-	WhoIs        WhoIsFunc
+	// AllowAnonymous lets requests without a Tailscale identity through when
+	// AllowedUsers is empty. It is meant for local development and LAN-only use;
+	// with it off, every request must come from an identified tailnet user.
+	AllowAnonymous bool
+	SocketPath     string
+	WhoIs          WhoIsFunc
 }
 
 type userContextKey struct{}
@@ -244,8 +252,14 @@ func AuthMiddleware(cfg Config, next http.Handler) http.Handler {
 				r = r.WithContext(context.WithValue(r.Context(), userContextKey{}, identity))
 			}
 		} else if isLoopbackRemoteAddr(r.RemoteAddr) {
-			identity.Login = strings.TrimSpace(r.Header.Get(headerUserLogin))
-			identity.Name = strings.TrimSpace(r.Header.Get(headerUserName))
+			if r.Header.Get(headerFunnelRequest) != "" {
+				// Funnel exposes the Serve endpoint to the public internet without
+				// any identity. RPlay has no other authentication, so never serve it.
+				writeForbidden(w, "forbidden: Tailscale Funnel requests are not accepted; expose RPlay with Tailscale Serve instead")
+				return
+			}
+			identity.Login = decodeServeHeader(r.Header.Get(headerUserLogin))
+			identity.Name = decodeServeHeader(r.Header.Get(headerUserName))
 			identity.Avatar = strings.TrimSpace(r.Header.Get(headerUserProfilePic))
 			if identity.Login != "" {
 				r = r.WithContext(context.WithValue(r.Context(), userContextKey{}, identity))
@@ -256,17 +270,38 @@ func AuthMiddleware(cfg Config, next http.Handler) http.Handler {
 			r.Header.Del(headerUserProfilePic)
 		}
 
-		if len(cfg.AllowedUsers) > 0 {
+		switch {
+		case len(cfg.AllowedUsers) > 0:
 			if identity.Login == "" || !isUserAllowed(identity.Login, cfg.AllowedUsers) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`{"error":"forbidden: tailscale user not authorized"}` + "\n"))
+				writeForbidden(w, "forbidden: tailscale user not authorized")
 				return
 			}
+		case identity.Login == "" && !cfg.AllowAnonymous:
+			writeForbidden(w, "forbidden: this request has no Tailscale identity; open RPlay through its Tailscale address, or start it with --allow-anonymous for local or LAN-only use")
+			return
 		}
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+func writeForbidden(w http.ResponseWriter, message string) {
+	body, _ := json.Marshal(map[string]string{"error": message})
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write(append(body, '\n'))
+}
+
+var serveHeaderDecoder = new(mime.WordDecoder)
+
+// decodeServeHeader decodes a Tailscale Serve identity header. Serve Q-encodes
+// values (RFC 2047), which only shows for names containing non-ASCII characters.
+func decodeServeHeader(value string) string {
+	value = strings.TrimSpace(value)
+	if decoded, err := serveHeaderDecoder.DecodeHeader(value); err == nil {
+		return strings.TrimSpace(decoded)
+	}
+	return value
 }
 
 func isLoopbackRemoteAddr(remoteAddr string) bool {

@@ -300,16 +300,16 @@ func (c *Client) LookupUsername(ctx context.Context, username string) (protocol.
 	}
 
 	var payload struct {
-		EncodedID   string          `json:"encoded_id"`
-		EncodedAlt  string          `json:"encodedId"`
-		UserID      json.RawMessage `json:"user_id"`
-		AccountID   json.RawMessage `json:"account_id"`
-		AccountAlt  json.RawMessage `json:"accountId"`
-		OnlineID    string          `json:"online_id"`
-		OnlineAlt   string          `json:"onlineId"`
-		Username    string          `json:"username"`
-		Error       string          `json:"error"`
-		Message     string          `json:"message"`
+		EncodedID  string          `json:"encoded_id"`
+		EncodedAlt string          `json:"encodedId"`
+		UserID     json.RawMessage `json:"user_id"`
+		AccountID  json.RawMessage `json:"account_id"`
+		AccountAlt json.RawMessage `json:"accountId"`
+		OnlineID   string          `json:"online_id"`
+		OnlineAlt  string          `json:"onlineId"`
+		Username   string          `json:"username"`
+		Error      string          `json:"error"`
+		Message    string          `json:"message"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return protocol.PSNAccount{}, fmt.Errorf("decode PSN lookup response (HTTP %d): %w", resp.StatusCode, err)

@@ -65,16 +65,24 @@ This document records the technical architecture decisions, phased implementatio
 - [x] **PS5 HEVC / HDR Pipeline:** Optional PS5 `H.265` / `HDR10` mode via `H265Processor` + chunked binary `"video"` DataChannel → browser WebCodecs `VideoDecoder` (`HevcVideoRenderer`), selectable in Dashboard (`Codec: H.264 | HEVC (PS5)` + `SDR | HDR10`).
 - [x] **Browser Mic Passthrough:** Capture `getUserMedia` mono audio in the browser (`AudioWorkletNode` with `ScriptProcessorNode` fallback), resample to 48 kHz `int16` LE PCM over the `"mic"` DataChannel (`ordered: false, maxRetransmits: 0`), and encode 40-byte CBR Opus frames via `ChiakiOpusEncoder` (`ChiakiAudioSender`) for PS4/PS5 voice chat (`MIC ON/OFF` toggle).
 
+### Phase 6 — Hardening & Session Features (see [REVIEW.md](REVIEW.md))
+- [x] **Security:** pairing keys kept server-side, Origin/Host/content-type request guards, Tailscale identity required by default, Funnel rejected.
+- [x] **Session ownership:** resumable sessions (`resume`, ICE restart on the same PeerConnection), explicit takeover, `GET /api/sessions`, engine session released when the console ends it.
+- [x] **Console features:** live power state with unicast discovery, wake-and-connect, login PIN prompt, optional text input from the client device, console → server stream statistics in the HUD.
+- [x] **Client additions:** phone gyro (experimental), fullscreen, update prompt, source-code link.
+- [x] **Release pipeline:** version and source URL injected at build time, tag-triggered multi-arch image publish.
+- [ ] **Hardware Validation:** none of Phase 6 has been exercised against a physical console or on an iPhone. Wake-and-connect, the login PIN, text input, console statistics and phone gyro in particular depend on console and sensor behaviour that the mock engine only approximates.
+
 ---
 
 ## 4. Verification Matrix
 
 | Check | Status | Coverage |
 | :--- | :--- | :--- |
-| Frontend unit tests (`vitest --run`) | Verified (33/33 passing) | 42-byte binary codec parity, `SDL_GameControllerDB` parser/IDs, Backbone chords, Nintendo swap, deadzone curves, rumble/DualSense HID, touchpad gestures, mic resampler/batcher, HEVC DataChannel reassembler & SPS parser |
+| Frontend unit tests (`vitest --run`) | Verified (57/57 passing) | 42-byte binary codec parity, `SDL_GameControllerDB` parser/IDs, Backbone chords, Nintendo swap, deadzone curves, rumble/DualSense HID, touchpad gestures, mic resampler/batcher, HEVC DataChannel reassembler & SPS parser, stream client reconnect/resume/takeover/wake state machine, phone motion axis mapping |
 | TypeScript & Svelte runes (`svelte-check`) | Verified | All `.ts` and `.svelte` modules under `web/src/` (0 errors) |
 | Production SPA bundle (`vite build`) | Verified | `web/dist/` embedded into Go binary |
-| Go static checks & unit tests (`go vet`, `go test`) | Verified | `internal/config`, `internal/protocol`, `internal/psn`, `internal/server`, `internal/tailscale`, `internal/webrtc` |
+| Go static checks & unit tests (`go vet`, `go test -race`) | Verified | `internal/config`, `internal/protocol`, `internal/psn`, `internal/server` (request guards, key redaction, presence, wake), `internal/tailscale` (identity policy), `internal/webrtc` (session ownership, resume, takeover, grace, PIN/keyboard/stats relays, using a fake engine and a Pion client) |
 | Production Docker image (`docker build`) | Verified | Headless static `libchiaki` CMake + Go CGo `-tags chiaki` + embedded Svelte 5 PWA |
 | Live container HTTP/API/PWA smoke tests | Verified | `--mock` (`/api/health`, `/api/psn/*`, `/api/consoles/*`, `/api/profiles`, `/`, `/manifest.webmanifest`, `/icons/apple-touch-icon.png`) and `--tsnet` |
 | Live PS5 + iPhone `--tsnet` + Backbone session | Verified | Real console pairing, 1080p video, 10 ms Opus audio, and Backbone One controls over Tailscale |

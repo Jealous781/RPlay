@@ -44,12 +44,13 @@ func TestPSNEndpointsAndPersistence(t *testing.T) {
 		Store: store,
 		PSN:   psnClient,
 		TailscaleCfg: tailscale.Config{
-			Mode: "local",
+			Mode:           "local",
+			AllowAnonymous: true,
 		},
 	})
 
 	// 1. GET /api/psn/login-url returns official Sony OAuth URL
-	req := httptest.NewRequest(http.MethodGet, "/api/psn/login-url", nil)
+	req := newLocalRequest(http.MethodGet, "/api/psn/login-url", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -72,7 +73,7 @@ func TestPSNEndpointsAndPersistence(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertConsole failed: %v", err)
 	}
-	req = httptest.NewRequest(http.MethodGet, "/api/psn/account", nil)
+	req = newLocalRequest(http.MethodGet, "/api/psn/account", nil)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	var fallbackAcc protocol.PSNAccount
@@ -83,7 +84,8 @@ func TestPSNEndpointsAndPersistence(t *testing.T) {
 
 	// 3. POST /api/psn/exchange persists linked account
 	body := bytes.NewBufferString(`{"redirectUrl":"https://remoteplay.dl.playstation.net/remoteplay/redirect?code=abc123"}`)
-	req = httptest.NewRequest(http.MethodPost, "/api/psn/exchange", body)
+	req = newLocalRequest(http.MethodPost, "/api/psn/exchange", body)
+	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -96,7 +98,7 @@ func TestPSNEndpointsAndPersistence(t *testing.T) {
 	}
 
 	// 4. GET /api/psn/account returns persisted oauth account
-	req = httptest.NewRequest(http.MethodGet, "/api/psn/account", nil)
+	req = newLocalRequest(http.MethodGet, "/api/psn/account", nil)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	var savedAcc protocol.PSNAccount
@@ -107,7 +109,8 @@ func TestPSNEndpointsAndPersistence(t *testing.T) {
 
 	// 5. POST /api/psn/lookup resolves and persists username lookup
 	body = bytes.NewBufferString(`{"username":"LookupUser"}`)
-	req = httptest.NewRequest(http.MethodPost, "/api/psn/lookup", body)
+	req = newLocalRequest(http.MethodPost, "/api/psn/lookup", body)
+	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -121,7 +124,8 @@ func TestPSNEndpointsAndPersistence(t *testing.T) {
 
 	// 6. Bad redirect URL returns 400
 	body = bytes.NewBufferString(`{"redirectUrl":"https://remoteplay.dl.playstation.net/remoteplay/redirect"}`)
-	req = httptest.NewRequest(http.MethodPost, "/api/psn/exchange", body)
+	req = newLocalRequest(http.MethodPost, "/api/psn/exchange", body)
+	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -129,7 +133,7 @@ func TestPSNEndpointsAndPersistence(t *testing.T) {
 	}
 
 	// 7. DELETE /api/psn/account clears saved account
-	req = httptest.NewRequest(http.MethodDelete, "/api/psn/account", nil)
+	req = newLocalRequest(http.MethodDelete, "/api/psn/account", nil)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

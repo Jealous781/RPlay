@@ -1,6 +1,7 @@
 <script lang="ts">
   import type {
     ConsoleRecord,
+    ConsoleStreamStats,
     ControllerKind,
     ControlServerMessage,
     SessionStreamState,
@@ -8,6 +9,7 @@
     StreamStats,
   } from '../api/types';
   import type { InputManager } from '../input/manager';
+  import { deviceMotionSupported } from '../input/motion';
   import PillarboxControls from '../input/touch/PillarboxControls.svelte';
   import ScreenTouchpad from '../input/touch/ScreenTouchpad.svelte';
   import VirtualDualSense from '../input/touch/VirtualDualSense.svelte';
@@ -41,6 +43,20 @@
   }: Props = $props();
 
   const TOUCHPAD_STORAGE_KEY = 'rplay_screen_touchpad_v1';
+  const MOTION_STORAGE_KEY = 'rplay_device_motion_v1';
+
+  // Phone gyro only makes sense on a handheld with sensors.
+  const motionAvailable =
+    typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 && deviceMotionSupported();
+  const fullscreenAvailable = typeof document !== 'undefined' && document.fullscreenEnabled === true;
+
+  function loadMotionPreference(): boolean {
+    try {
+      return motionAvailable && localStorage.getItem(MOTION_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
 
   function loadInitialScreenTouchpad(): boolean {
     if (typeof window === 'undefined') return false;
@@ -80,6 +96,31 @@
     resolution: '1080p',
   });
 
+  // Whether the user wants this device's motion sensors used as the controller gyro.
+  let motionWanted = $state(loadMotionPreference());
+  let motionActive = $state(false);
+  let isFullscreen = $state(false);
+
+  // Console → server statistics relayed over the control channel.
+  let consoleStats = $state<ConsoleStreamStats | null>(null);
+
+  // Set while the console is waiting for its profile's login passcode.
+  let pinPrompt = $state<{ incorrect: boolean } | null>(null);
+  let pinValue = $state('');
+  let pinSubmitted = $state(false);
+
+  // The console's text field, while it lets this device type into it.
+  let keyboardOpen = $state(false);
+  let keyboardText = $state('');
+  let keyboardInput = $state<HTMLInputElement | null>(null);
+
+  // The session is over for this client; only Reconnect or leaving remain.
+  const sessionOver = $derived(
+    streamState === 'error' || streamState === 'ended' || streamState === 'superseded'
+  );
+  // Nothing is playing, so stream controls must stay out of the way.
+  const sessionBlocked = $derived(sessionOver || streamState === 'busy');
+
   let activeSession: StreamSession | null = null;
   let uiHideTimer: ReturnType<typeof setTimeout> | null = null;
   let micErrorTimer: ReturnType<typeof setTimeout> | null = null;
@@ -110,7 +151,7 @@
 
   function scheduleUiAutoHide(): void {
     clearUiHideTimer();
-    if (!mediaUnlocked || showVirtualPad || streamState === 'error' || streamState === 'ended') {
+    if (!mediaUnlocked || showVirtualPad || sessionBlocked) {
       return;
     }
     uiHideTimer = setTimeout(() => {
@@ -125,7 +166,7 @@
   }
 
   function hideUiFromController(): void {
-    if (!mediaUnlocked || showVirtualPad || streamState === 'error' || streamState === 'ended') {
+    if (!mediaUnlocked || showVirtualPad || sessionBlocked) {
       return;
     }
     clearUiHideTimer();
@@ -153,6 +194,10 @@
     streamState = 'connecting';
     statusMessage = null;
     micMuted = true;
+    consoleStats = null;
+    pinPrompt = null;
+    keyboardOpen = false;
+    keyboardText = '';
     clearMicError();
 
     const session = new StreamSession({
@@ -166,13 +211,30 @@
           statusMessage = msg ?? null;
           if (nextState === 'grace') {
             graceSecondsRemaining = 20;
+          } else if (nextState === 'streaming') {
+            // The console only streams once it accepted the login PIN.
+            pinPrompt = null;
           }
         },
         onStats: (nextStats: StreamStats) => {
           stats = nextStats;
         },
         onControl: (msg: ControlServerMessage) => {
-          inputManager.handleControlMessage(msg);
+          switch (msg.type) {
+            case 'loginPinRequest':
+              pinPrompt = { incorrect: msg.incorrect };
+              pinValue = '';
+              pinSubmitted = false;
+              break;
+            case 'keyboard':
+              handleConsoleKeyboard(msg.event, msg.text);
+              break;
+            case 'stats':
+              consoleStats = msg;
+              break;
+            default:
+              inputManager.handleControlMessage(msg);
+          }
         },
       },
     });
@@ -225,7 +287,60 @@
     activeSession.unlockMedia();
     mediaUnlocked = true;
     revealUi();
+    if (motionWanted) {
+      // iOS only grants sensor access from inside a user gesture, so this tap
+      // is also the moment to resume a preference saved earlier.
+      void applyMotion(true);
+    }
   }
+
+  async function applyMotion(enabled: boolean): Promise<void> {
+    motionActive = await inputManager.setDeviceMotionEnabled(enabled);
+  }
+
+  async function handleToggleMotion(): Promise<void> {
+    const next = !motionActive;
+    await applyMotion(next);
+    motionWanted = motionActive;
+    try {
+      localStorage.setItem(MOTION_STORAGE_KEY, motionWanted ? '1' : '0');
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+
+  async function handleToggleFullscreen(): Promise<void> {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        return;
+      }
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      // Phones allow an orientation lock only while fullscreen; desktops reject it.
+      const orientation = screen.orientation as ScreenOrientation & {
+        lock?: (orientation: string) => Promise<void>;
+      };
+      await orientation.lock?.('landscape').catch(() => {});
+    } catch {
+      // The browser refused (for example outside a user gesture); nothing to undo.
+    }
+  }
+
+  $effect(() => {
+    const sync = (): void => {
+      isFullscreen = document.fullscreenElement !== null;
+    };
+    sync();
+    document.addEventListener('fullscreenchange', sync);
+    return () => {
+      document.removeEventListener('fullscreenchange', sync);
+      // Leaving the stream ends both: neither belongs on the dashboard.
+      void inputManager.setDeviceMotionEnabled(false);
+      if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    };
+  });
 
   function handleToggleScreenTouchpad(): void {
     const next = !screenTouchpad;
@@ -270,10 +385,68 @@
     sessionAttempt += 1;
   }
 
+  function handleTakeOver(): void {
+    activeSession?.takeOver();
+  }
+
+  function submitPin(e: SubmitEvent): void {
+    e.preventDefault();
+    const pin = pinValue.trim();
+    if (!/^\d{1,16}$/.test(pin) || !activeSession) return;
+    activeSession.sendControl({ type: 'loginPin', pin });
+    // The console answers by streaming, or by asking again if the PIN was wrong.
+    pinSubmitted = true;
+  }
+
+  function handleConsoleKeyboard(event: 'open' | 'text' | 'close', text: string): void {
+    if (event === 'close') {
+      keyboardOpen = false;
+      keyboardText = '';
+      return;
+    }
+    if (event === 'open') {
+      keyboardOpen = true;
+      keyboardText = text;
+      return;
+    }
+    // The console echoes every change. While the user is typing here, this field
+    // is the source of truth; a late echo must not undo newer keystrokes.
+    if (document.activeElement !== keyboardInput) {
+      keyboardText = text;
+    }
+  }
+
+  function sendKeyboardText(): void {
+    activeSession?.sendControl({ type: 'keyboard', action: 'text', text: keyboardText });
+  }
+
+  function finishKeyboard(action: 'accept' | 'reject'): void {
+    activeSession?.sendControl({ type: 'keyboard', action });
+    keyboardOpen = false;
+    keyboardText = '';
+  }
+
+  // Desktop browsers focus the field straight away. iOS only raises its keyboard
+  // on a tap, so the field stays visible for the user to tap.
+  $effect(() => {
+    if (keyboardOpen) {
+      keyboardInput?.focus();
+    }
+  });
+
   function stateDotClass(state: SessionStreamState): string {
     if (state === 'streaming') return 'bg-emerald-400';
-    if (state === 'grace' || state === 'connecting') return 'bg-amber-400 animate-pulse';
+    if (state === 'grace' || state === 'connecting' || state === 'waking') {
+      return 'bg-amber-400 animate-pulse';
+    }
+    if (state === 'busy') return 'bg-amber-400';
     return 'bg-rose-400';
+  }
+
+  function overTitle(state: SessionStreamState): string {
+    if (state === 'error') return 'Stream Connection Lost';
+    if (state === 'superseded') return 'Playing on Another Device';
+    return 'Session Ended';
   }
 </script>
 
@@ -318,6 +491,13 @@
           <p class="mt-1 text-xs text-slate-400">
             {settings.resolution} · {settings.fps} FPS · Tap below to enable unmuted audio &amp; keep screen awake.
           </p>
+          {#if streamState === 'waking'}
+            <p class="mt-2 text-xs font-semibold text-amber-300" role="status">
+              Waking the console from rest mode. This can take up to a minute.
+            </p>
+          {:else if streamState === 'connecting'}
+            <p class="mt-2 text-xs text-slate-400" role="status">Connecting…</p>
+          {/if}
         </div>
 
         <button
@@ -351,6 +531,19 @@
     </div>
   {/if}
 
+  <!-- Waking banner for when the unlock overlay is already gone (Reconnect) -->
+  {#if streamState === 'waking' && mediaUnlocked}
+    <div class="pointer-events-none fixed inset-x-0 top-3 z-30 flex justify-center px-4 safe-pt">
+      <div
+        role="status"
+        class="flex items-center gap-2.5 rounded-full border border-amber-400/40 bg-amber-950/85 px-4 py-1.5 text-xs font-semibold text-amber-100 shadow-lg backdrop-blur-md"
+      >
+        <span class="h-2 w-2 rounded-full bg-amber-400 animate-ping"></span>
+        <span>Waking the console from rest mode…</span>
+      </div>
+    </div>
+  {/if}
+
   <!-- Non-blocking Microphone Error Banner -->
   {#if micError}
     <div class="pointer-events-none fixed inset-x-0 top-14 z-30 flex justify-center px-4 safe-pt">
@@ -360,12 +553,137 @@
     </div>
   {/if}
 
-  <!-- Ended / Error Overlay -->
-  {#if streamState === 'error' || streamState === 'ended'}
+  <!-- Console Login PIN: the console profile is passcode-protected and waits for it -->
+  {#if pinPrompt && !sessionBlocked}
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="pin-title"
+      aria-describedby="pin-desc"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+    >
+      <form
+        onsubmit={submitPin}
+        class="flex w-full max-w-xs flex-col gap-3 rounded-2xl border border-cyan-400/30 bg-slate-950 p-5 text-center shadow-2xl"
+      >
+        <h3 id="pin-title" class="text-base font-bold text-white">Console Login PIN</h3>
+        <p id="pin-desc" class="text-xs {pinPrompt.incorrect ? 'text-rose-300' : 'text-slate-300'}">
+          {pinPrompt.incorrect
+            ? 'That PIN was not accepted. Try again.'
+            : 'This PlayStation profile is protected by a login passcode.'}
+        </p>
+        <input
+          type="password"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          maxlength="16"
+          autocomplete="off"
+          aria-label="Login PIN"
+          bind:value={pinValue}
+          disabled={pinSubmitted}
+          class="select-text rounded-xl border border-white/15 bg-slate-900 px-3 py-2.5 text-center font-mono text-lg tracking-[0.4em] text-white focus:border-cyan-400 focus:outline-none disabled:opacity-60"
+        />
+        <div class="flex items-center justify-center gap-2">
+          <button
+            type="submit"
+            disabled={pinSubmitted || pinValue.trim() === ''}
+            class="rounded-xl bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+          >
+            {pinSubmitted ? 'Checking…' : 'Unlock'}
+          </button>
+          <button
+            type="button"
+            onclick={handleDisconnect}
+            class="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10"
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    </div>
+  {/if}
+
+  <!-- Text entry for the console's open text field -->
+  {#if keyboardOpen && !sessionBlocked && !pinPrompt}
+    <div class="fixed inset-x-0 top-0 z-50 flex justify-center p-3 safe-pt">
+      <form
+        onsubmit={(e) => {
+          e.preventDefault();
+          finishKeyboard('accept');
+        }}
+        class="flex w-full max-w-xl items-center gap-2 rounded-2xl border border-cyan-400/40 bg-slate-950/95 p-2 shadow-2xl backdrop-blur-md"
+      >
+        <input
+          bind:this={keyboardInput}
+          bind:value={keyboardText}
+          oninput={sendKeyboardText}
+          type="text"
+          enterkeyhint="done"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          aria-label="Text for the console"
+          placeholder="Type for the console…"
+          class="min-w-0 flex-1 select-text rounded-xl border border-white/15 bg-slate-900 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+        />
+        <button
+          type="submit"
+          class="rounded-xl bg-cyan-500 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400"
+        >
+          Done
+        </button>
+        <button
+          type="button"
+          onclick={() => finishKeyboard('reject')}
+          title="Dismiss and use the console's own on-screen keyboard"
+          class="rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10"
+        >
+          Use Console Keyboard
+        </button>
+      </form>
+    </div>
+  {/if}
+
+  <!-- Console In Use Overlay: another device is streaming; taking over is an explicit choice -->
+  {#if streamState === 'busy'}
+    <div class="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div
+        role="alertdialog"
+        aria-labelledby="busy-title"
+        aria-describedby="busy-desc"
+        class="flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-amber-400/30 bg-slate-950 p-5 text-center shadow-2xl"
+      >
+        <h3 id="busy-title" class="text-base font-bold text-white">Console In Use</h3>
+        <p id="busy-desc" class="text-xs text-slate-300">
+          {statusMessage || 'This console is being streamed on another device.'} Taking over will
+          disconnect that device.
+        </p>
+        <div class="mt-2 flex items-center gap-2">
+          <button
+            type="button"
+            onclick={handleTakeOver}
+            class="rounded-xl bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300"
+          >
+            Take Over
+          </button>
+          <button
+            type="button"
+            onclick={handleDisconnect}
+            class="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10"
+          >
+            Dashboard
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Ended / Error / Superseded Overlay -->
+  {#if sessionOver}
     <div class="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div class="flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-rose-400/30 bg-slate-950 p-5 text-center shadow-2xl">
         <h3 class="text-base font-bold text-white">
-          {streamState === 'error' ? 'Stream Connection Lost' : 'Session Ended'}
+          {overTitle(streamState)}
         </h3>
         <p class="text-xs text-slate-300">
           {statusMessage || 'The Remote Play stream disconnected.'}
@@ -416,6 +734,19 @@
         <span class="font-mono {stats.packetLossPct > 1 ? 'text-amber-300' : 'text-slate-300'}">
           {stats.packetLossPct.toFixed(1)}% loss
         </span>
+        {#if consoleStats}
+          <span class="text-slate-500">|</span>
+          <span
+            class="font-mono {consoleStats.packetLossPct > 1 ? 'text-amber-300' : 'text-slate-300'}"
+            title="Console to server: packet loss, video frames lost, bitrate. The figures to its left are server to this device."
+          >
+            PS {consoleStats.packetLossPct.toFixed(1)}% · {consoleStats.framesLost} lost<span
+              class="hidden sm:inline"
+            >
+              · {(consoleStats.bitrateKbps / 1000).toFixed(1)} Mbps</span
+            >
+          </span>
+        {/if}
         {#if activeController}
           <span class="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
             {activeController.kind.toUpperCase()}
@@ -434,12 +765,36 @@
         >
           IDR
         </button>
+        {#if motionAvailable}
+          <button
+            type="button"
+            aria-pressed={motionActive}
+            onclick={handleToggleMotion}
+            class="rounded px-1.5 py-0.5 text-[10px] font-semibold {motionActive
+              ? 'bg-cyan-500/30 text-cyan-200'
+              : 'bg-white/10 text-slate-200 hover:bg-white/20'}"
+            title="Use this device's motion sensors as the controller gyro (experimental)"
+          >
+            GYRO
+          </button>
+        {/if}
+        {#if fullscreenAvailable}
+          <button
+            type="button"
+            aria-pressed={isFullscreen}
+            onclick={handleToggleFullscreen}
+            class="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-white/20"
+            title={isFullscreen ? 'Leave fullscreen' : 'Enter fullscreen'}
+          >
+            {isFullscreen ? 'EXIT FULL' : 'FULL'}
+          </button>
+        {/if}
       </div>
     </div>
   {/if}
 
   <!-- Full-Screen Mobile Virtual Touchpad (1920x943 multi-touch + tap click) -->
-  {#if mediaUnlocked && screenTouchpad && !showVirtualPad && streamState !== 'error' && streamState !== 'ended'}
+  {#if mediaUnlocked && screenTouchpad && !showVirtualPad && !sessionBlocked}
     <ScreenTouchpad {inputManager} hintTrigger={touchpadHintKey} />
   {/if}
 

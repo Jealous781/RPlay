@@ -61,7 +61,7 @@ func (e *engine) Name() string {
 	return "chiaki-ng"
 }
 
-func (e *engine) Discover(ctx context.Context, timeout time.Duration) ([]protocol.DiscoveredConsole, error) {
+func (e *engine) Discover(ctx context.Context, timeout time.Duration, hosts ...string) ([]protocol.DiscoveredConsole, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -69,8 +69,23 @@ func (e *engine) Discover(ctx context.Context, timeout time.Duration) ([]protoco
 		timeout = 2 * time.Second
 	}
 
+	// Hosts are handed to C as one comma-separated string; anything that could
+	// not be a host name or address is dropped rather than passed through.
+	var extra []string
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h != "" && !strings.ContainsAny(h, ", \t\r\n\x00") {
+			extra = append(extra, h)
+		}
+	}
+	var cExtraHosts *C.char
+	if len(extra) > 0 {
+		cExtraHosts = C.CString(strings.Join(extra, ","))
+		defer C.free(unsafe.Pointer(cExtraHosts))
+	}
+
 	var cErr C.ChiakiErrorCode
-	d := C.rplay_discovery_start(&cErr)
+	d := C.rplay_discovery_start(cExtraHosts, &cErr)
 	if d == nil {
 		return nil, chiakiError("discovery start", cErr)
 	}
@@ -314,6 +329,8 @@ func (e *engine) StartSession(ctx context.Context, cfg remoteplay.SessionConfig,
 		triggerCh: make(chan triggerEffectEvent, 16),
 		ledCh:     make(chan ledEvent, 8),
 		eventCh:   make(chan sessionEvent, 32),
+		pinCh:     make(chan bool, 4),
+		keyCh:     make(chan remoteplay.KeyboardEvent, 32),
 		doneCh:    make(chan struct{}),
 	}
 
@@ -344,6 +361,7 @@ func (e *engine) StartSession(ctx context.Context, cfg remoteplay.SessionConfig,
 	}
 	cCfg.codec = C.int(codec)
 	cCfg.enable_dualsense = C.bool(isPS5)
+	cCfg.enable_keyboard = C.bool(cfg.Settings.Keyboard)
 
 	var cErr C.ChiakiErrorCode
 	cSess := C.rplay_session_start(C.uintptr_t(handle), &cCfg, &cErr)
@@ -408,6 +426,8 @@ type session struct {
 	triggerCh chan triggerEffectEvent
 	ledCh     chan ledEvent
 	eventCh   chan sessionEvent
+	pinCh     chan bool
+	keyCh     chan remoteplay.KeyboardEvent
 	doneCh    chan struct{}
 
 	ctrlMu   sync.RWMutex
@@ -466,6 +486,14 @@ func (s *session) startDispatchers() {
 			case ev := <-s.eventCh:
 				if s.cb.OnEvent != nil {
 					s.cb.OnEvent(ev.state, ev.reason)
+				}
+			case incorrect := <-s.pinCh:
+				if s.cb.OnLoginPINRequest != nil {
+					s.cb.OnLoginPINRequest(incorrect)
+				}
+			case ev := <-s.keyCh:
+				if s.cb.OnKeyboard != nil {
+					s.cb.OnKeyboard(ev)
 				}
 			}
 		}
@@ -640,6 +668,84 @@ func (s *session) SendSleep() error {
 	return nil
 }
 
+func (s *session) SetLoginPIN(pin string) error {
+	pin = strings.TrimSpace(pin)
+	if pin == "" || len(pin) > 16 || strings.Trim(pin, "0123456789") != "" {
+		return errors.New("login PIN must be 1 to 16 digits")
+	}
+	cPin := C.CString(pin)
+	defer C.free(unsafe.Pointer(cPin))
+
+	s.ctrlMu.RLock()
+	defer s.ctrlMu.RUnlock()
+	if s.stopped || s.cSession == nil {
+		return errors.New("session is stopped")
+	}
+	if code := C.rplay_session_set_login_pin(s.cSession, cPin); code != C.CHIAKI_ERR_SUCCESS {
+		return chiakiError("set login pin", code)
+	}
+	return nil
+}
+
+func (s *session) KeyboardSetText(text string) error {
+	if strings.ContainsRune(text, 0) {
+		return errors.New("keyboard text must not contain NUL")
+	}
+	cText := C.CString(text)
+	defer C.free(unsafe.Pointer(cText))
+
+	s.ctrlMu.RLock()
+	defer s.ctrlMu.RUnlock()
+	if s.stopped || s.cSession == nil {
+		return errors.New("session is stopped")
+	}
+	if code := C.rplay_session_keyboard_set_text(s.cSession, cText); code != C.CHIAKI_ERR_SUCCESS {
+		return chiakiError("keyboard set text", code)
+	}
+	return nil
+}
+
+func (s *session) KeyboardAccept() error {
+	s.ctrlMu.RLock()
+	defer s.ctrlMu.RUnlock()
+	if s.stopped || s.cSession == nil {
+		return errors.New("session is stopped")
+	}
+	if code := C.rplay_session_keyboard_accept(s.cSession); code != C.CHIAKI_ERR_SUCCESS {
+		return chiakiError("keyboard accept", code)
+	}
+	return nil
+}
+
+func (s *session) KeyboardReject() error {
+	s.ctrlMu.RLock()
+	defer s.ctrlMu.RUnlock()
+	if s.stopped || s.cSession == nil {
+		return errors.New("session is stopped")
+	}
+	if code := C.rplay_session_keyboard_reject(s.cSession); code != C.CHIAKI_ERR_SUCCESS {
+		return chiakiError("keyboard reject", code)
+	}
+	return nil
+}
+
+func (s *session) Stats() remoteplay.StreamStats {
+	s.ctrlMu.RLock()
+	defer s.ctrlMu.RUnlock()
+	if s.stopped || s.cSession == nil {
+		return remoteplay.StreamStats{}
+	}
+	var st C.RPlayStreamStats
+	C.rplay_session_get_stats(s.cSession, &st)
+	return remoteplay.StreamStats{
+		BitrateMbps:     float64(st.bitrate_mbps),
+		PacketLossPct:   float64(st.packet_loss) * 100,
+		FramesLost:      uint64(st.frames_lost),
+		FramesRecovered: uint64(st.frames_recovered),
+		RTTMs:           float64(st.rtt_us) / 1000,
+	}
+}
+
 func (s *session) Stop() error {
 	s.stopOnce.Do(func() {
 		s.ctrlMu.Lock()
@@ -733,6 +839,39 @@ func goOnLED(handle C.uintptr_t, r C.uint8_t, g C.uint8_t, b C.uint8_t) {
 	}
 	select {
 	case s.ledCh <- ledEvent{r: uint8(r), g: uint8(g), b: uint8(b)}:
+	default:
+	}
+}
+
+//export goOnLoginPinRequest
+func goOnLoginPinRequest(handle C.uintptr_t, incorrect C.bool) {
+	s := lookupSession(uintptr(handle))
+	if s == nil {
+		return
+	}
+	select {
+	case s.pinCh <- bool(incorrect):
+	default:
+	}
+}
+
+//export goOnKeyboard
+func goOnKeyboard(handle C.uintptr_t, kind C.int, text *C.char) {
+	s := lookupSession(uintptr(handle))
+	if s == nil {
+		return
+	}
+	ev := remoteplay.KeyboardEvent{Text: C.GoString(text)}
+	switch int(kind) {
+	case 0:
+		ev.Kind = remoteplay.KeyboardOpen
+	case 1:
+		ev.Kind = remoteplay.KeyboardText
+	default:
+		ev.Kind = remoteplay.KeyboardClose
+	}
+	select {
+	case s.keyCh <- ev:
 	default:
 	}
 }

@@ -60,12 +60,14 @@ docker run --rm -v "$(pwd):/src" -v rplay-gomodcache:/go/pkg/mod -w /src golang:
   sh -c "go vet ./cmd/... ./internal/... ./web/... && go test -v ./cmd/... ./internal/... ./web/..."
 ```
 
+`go build` inside that container also needs `-e GOFLAGS=-buildvcs=false`: the container runs as root, the checkout belongs to you, and git refuses to report VCS status across that ownership boundary. `go vet` and `go test` are unaffected.
+
 ### Full Production Image (`libchiaki` CGo `-tags chiaki` + Embedded PWA)
 ```bash
 docker build -t rplay:dev .
 
 # Live container smoke tests:
-docker run --rm -d --name rplay-smoke -p 127.0.0.1:18080:8080 rplay:dev --mock --listen 0.0.0.0:8080 --data-dir /tmp/rplay-smoke
+docker run --rm -d --name rplay-smoke -p 127.0.0.1:18080:8080 rplay:dev --mock --allow-anonymous --listen 0.0.0.0:8080 --data-dir /tmp/rplay-smoke
 curl -fsS http://127.0.0.1:18080/api/health
 docker rm -f rplay-smoke
 ```
@@ -96,6 +98,9 @@ docker rm -f rplay-smoke
    - In embedded `--tsnet` mode (`WhoIs != nil`), `AuthMiddleware` MUST always strip incoming `Tailscale-User-*` headers (even from `127.0.0.1`) and resolve peer identity via `LocalClient.WhoIs`.
    - Note that `tsnet.Server.ListenPacket("udp4", addr)` requires an explicit IP (`<tailscaleIP>:<port>`, not `:<port>`); keep `TSNetNode.ListenUDP` binding `net.JoinHostPort(n.IPv4, ...)`.
    - Keep `RPLAY_LISTEN` bound to `127.0.0.1:8080` when exposing via `tailscale serve`.
+   - **Identity is the only authentication.** Requests without a Tailscale identity are rejected unless `AllowAnonymous` is set (`--allow-anonymous`, or implied for a loopback listener with no Tailscale). Requests carrying `Tailscale-Funnel-Request` are always rejected. Never add an endpoint that bypasses `AuthMiddleware`.
+   - **Pairing keys never leave the server.** `registKey` and `rpKey` are stored in `consoles.json` only; every API response goes through `ConsoleRecord.Public()`.
+   - **Browser request guards ([internal/server/guard.go](internal/server/guard.go)):** state-changing requests pass `http.CrossOriginProtection`, JSON bodies require `Content-Type: application/json`, the WebSocket upgrade verifies `Origin`, and the `Host` header is checked against `hostPolicy` to stop DNS rebinding. Do not reintroduce `InsecureSkipVerify` on the WebSocket.
 
 5. **Go Toolchain Version (`1.27.4+`):**
    - Embedded `tailscale.com/tsnet@v1.106.1` requires Go `>= 1.27.4` (`golang:1.27-bookworm` in `Dockerfile` and local CI). Keep `go.mod` and Docker builder images aligned at `1.27+`.
@@ -105,5 +110,10 @@ docker rm -f rplay-smoke
    - Keep the 120 Hz Gamepad API / WebHID polling, binary encoding, and WebRTC DataChannel transmission in pure TypeScript (`web/src/input/`, `web/src/stream/`) outside reactive Svelte state.
    - `navigator.hid` does not exist in iOS Safari — guard all WebHID access cleanly behind runtime feature detection (`WebHIDManager.isSupported()`).
 
-7. **Licensing:**
+7. **Engine Interface ([internal/remoteplay/engine.go](internal/remoteplay/engine.go)):**
+   - Every `remoteplay.Engine` / `Session` method must be implemented by the libchiaki engine, the mock engine, and the test fakes in `internal/webrtc/manager_test.go` and `internal/server/presence_test.go`.
+   - Engines may deliver a terminal `OnEvent` from inside their own shutdown path. Never call `Session.Stop()` synchronously from an engine callback; `handleRemotePlayEvent` stops it on a separate goroutine.
+   - A change to `bridge.c` / `bridge.h` is only compiled by the `chiaki` build tag. Check it with `docker build --target chiaki-builder .` (plain `go build` and `go test` skip it).
+
+8. **Licensing:**
    - RPlay links statically against `chiaki-ng` (`AGPL-3.0`). All contributions must be compatible with GNU AGPL v3.0 (with OpenSSL linking exception).
