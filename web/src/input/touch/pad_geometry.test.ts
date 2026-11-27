@@ -64,4 +64,16 @@ describe('triggerValue', () => {
     expect(triggerValue(100, 100, 400)).toBe(255);
     expect(triggerValue(100, 0, 150)).toBe(0);
   });
+
+  it('supports an inverted slide', () => {
+    expect(triggerValue(100, 100, 100, { invert: true })).toBe(255);
+    expect(triggerValue(100, 100, 200, { invert: true })).toBe(0);
+  });
+
+  it('reserves a dead zone at the start of the slide', () => {
+    expect(triggerValue(100, 100, 140, { deadzone: 0.5 })).toBe(0);
+    expect(triggerValue(100, 100, 150, { deadzone: 0.5 })).toBe(0);
+    expect(triggerValue(100, 100, 175, { deadzone: 0.5 })).toBe(128);
+    expect(triggerValue(100, 100, 200, { deadzone: 0.5 })).toBe(255);
+  });
 });

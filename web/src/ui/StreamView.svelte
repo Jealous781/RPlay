@@ -12,6 +12,7 @@
   import type { InputManager } from '../input/manager';
   import { deviceMotionSupported } from '../input/motion';
   import PillarboxControls from '../input/touch/PillarboxControls.svelte';
+  import { padEdit, stopPadEditing } from '../input/touch/padPrefs.svelte';
   import ScreenTouchpad from '../input/touch/ScreenTouchpad.svelte';
   import VirtualDualSense from '../input/touch/VirtualDualSense.svelte';
   import { StreamSession } from '../stream/client';
@@ -368,6 +369,16 @@
     media.addEventListener('change', sync);
     return () => media.removeEventListener('change', sync);
   });
+
+  // Editing the layout needs the pad on screen and the rails out of the way.
+  $effect(() => {
+    if (!padEdit.active) return;
+    setVirtualPad(true);
+    setRailsOpen(false);
+  });
+
+  // Leaving the stream ends layout editing; the layout itself is already saved.
+  $effect(() => () => stopPadEditing());
 
   function handleToggleScreenTouchpad(): void {
     const next = !screenTouchpad;

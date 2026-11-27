@@ -51,8 +51,26 @@ export function dpadMask(dx: number, dy: number, radius: number): number {
 }
 
 /** Analog trigger pressure (0..255) from a vertical position inside its zone. */
-export function triggerValue(rectTop: number, rectHeight: number, clientY: number): number {
+export interface TriggerOptions {
+  /** Slide upwards instead of downwards for more pressure. */
+  invert?: boolean;
+  /** Fraction of the slide that stays released, 0..0.9. */
+  deadzone?: number;
+}
+
+export function triggerValue(
+  rectTop: number,
+  rectHeight: number,
+  clientY: number,
+  options: TriggerOptions = {},
+): number {
   if (rectHeight <= 0) return 0;
-  const fraction = (clientY - rectTop) / rectHeight;
-  return Math.round(Math.max(0, Math.min(1, fraction)) * 255);
+
+  let fraction = (clientY - rectTop) / rectHeight;
+  fraction = Math.max(0, Math.min(1, fraction));
+  if (options.invert) fraction = 1 - fraction;
+
+  const deadzone = Math.max(0, Math.min(0.9, options.deadzone ?? 0));
+  if (fraction <= deadzone) return 0;
+  return Math.round(((fraction - deadzone) / (1 - deadzone)) * 255);
 }

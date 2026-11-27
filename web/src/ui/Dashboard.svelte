@@ -468,12 +468,12 @@
             <div class="text-[11px] text-slate-400">
               {activeController
                 ? `${controllerKindLabel(activeController.kind)}${activeController.webhid ? ' · WebHID' : ''} · ${profiles.length} profile${profiles.length === 1 ? '' : 's'}`
-                : 'Tap to tune, remap, or connect WebHID'}
+                : 'Tap to edit touch controls, remap or connect WebHID'}
             </div>
           </div>
         </div>
         <span class="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-cyan-300">
-          Configure
+          {activeController ? 'Configure' : 'Touch settings'}
         </span>
       </button>
     </section>

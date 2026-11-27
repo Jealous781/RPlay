@@ -231,7 +231,7 @@
         onOpenControllerModal();
       }}
       class="flex h-11 w-full flex-col items-center justify-center rounded-xl border border-white/10 bg-white/5 text-[9px] font-semibold text-slate-300 transition hover:border-white/25 hover:bg-white/10 active:scale-95"
-      title="Controller Mapping & Settings"
+      title="Controller & Touch Settings"
     >
       <svg class="h-3.5 w-3.5 mb-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
         <circle cx="12" cy="12" r="3" />

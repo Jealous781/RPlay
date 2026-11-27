@@ -6,10 +6,15 @@
   import type { InputManager } from '../input/manager';
   import { createDefaultProfile } from '../input/profiles';
   import {
+    TOUCH_PAD_DEADZONE,
     TOUCH_PAD_OPACITY,
     TOUCH_PAD_SCALE,
+    TOUCH_PAD_TRIGGER_START,
+    resetPadLayout,
     setTouchPadPrefs,
+    startPadEditing,
     touchPadPrefs,
+    type PadOrientation,
   } from '../input/touch/padPrefs.svelte';
 
   interface ActiveControllerInfo {
@@ -132,6 +137,50 @@
   let vibrationIntensity = $state(1);
   let deviceVibrateFallback = $state(true);
   let vibrationStatus = $state<string | null>(null);
+
+  const PAD_PROFILES: Array<{ value: PadOrientation; label: string }> = [
+    { value: 'landscape', label: 'Landscape' },
+    { value: 'portrait', label: 'Portrait' },
+  ];
+  const HANDEDNESS_OPTIONS: Array<{ value: 'right' | 'left'; label: string }> = [
+    { value: 'right', label: 'Right-handed' },
+    { value: 'left', label: 'Left-handed' },
+  ];
+  const STICK_MODES: Array<{ value: 'floating' | 'fixed'; label: string }> = [
+    { value: 'floating', label: 'Floating' },
+    { value: 'fixed', label: 'Fixed' },
+  ];
+
+  let touchProfile = $state<PadOrientation>(
+    typeof window !== 'undefined' && window.matchMedia('(orientation: portrait)').matches
+      ? 'portrait'
+      : 'landscape',
+  );
+  const touchScale = $derived(
+    touchProfile === 'portrait' ? touchPadPrefs.portraitScale : touchPadPrefs.scale,
+  );
+  const touchOpacity = $derived(
+    touchProfile === 'portrait' ? touchPadPrefs.portraitOpacity : touchPadPrefs.opacity,
+  );
+
+  function segClass(active: boolean): string {
+    return `rounded-md px-2 py-1 text-[10px] font-semibold transition ${
+      active ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:bg-white/10'
+    }`;
+  }
+
+  function setTouchScale(value: number): void {
+    setTouchPadPrefs(touchProfile === 'portrait' ? { portraitScale: value } : { scale: value });
+  }
+
+  function setTouchOpacity(value: number): void {
+    setTouchPadPrefs(touchProfile === 'portrait' ? { portraitOpacity: value } : { opacity: value });
+  }
+
+  function handleEditPadLayout(): void {
+    startPadEditing();
+    onClose();
+  }
 
   let webhidSupported = $derived(
     typeof navigator !== 'undefined' &&
@@ -363,10 +412,10 @@
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
         <div>
           <h2 id="controller-modal-title" class="text-lg font-bold text-white">
-            Controller Configuration &amp; Diagnostics
+            Controller &amp; Touch Settings
           </h2>
           <p class="text-xs text-slate-400">
-            Tune deadzones, response curves, Backbone One chords, Nintendo swap, and button mapping.
+            Physical controllers, the on-screen touch pad, mapping, layout and haptics.
           </p>
         </div>
         <button
@@ -690,27 +739,42 @@
             {/if}
           </div>
 
-          <!-- On-Screen Pad Size & Opacity -->
-          <div class="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
+          <!-- Touch Controls: on-screen pad, layout and feel -->
+          <div class="rounded-xl border border-white/10 bg-white/5 p-3 space-y-3">
             <div>
-              <div class="text-xs font-semibold text-white">On-Screen Pad</div>
+              <div class="text-xs font-semibold text-white">Touch Controls</div>
               <div class="text-[11px] text-slate-400">
-                Size and opacity of the full touchpad controller (toggle PAD in the stream).
+                The on-screen pad used when no physical controller is connected.
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] text-slate-300">Profile</span>
+              <div class="flex gap-1 rounded-lg bg-black/25 p-0.5">
+                {#each PAD_PROFILES as profile}
+                  <button
+                    type="button"
+                    onclick={() => (touchProfile = profile.value)}
+                    class={segClass(touchProfile === profile.value)}
+                  >
+                    {profile.label}
+                  </button>
+                {/each}
               </div>
             </div>
 
             <label class="flex flex-col gap-1 text-[11px]">
               <div class="flex justify-between text-slate-300">
                 <span>Control Size</span>
-                <span class="font-mono text-cyan-300">{Math.round(touchPadPrefs.scale * 100)}%</span>
+                <span class="font-mono text-cyan-300">{Math.round(touchScale * 100)}%</span>
               </div>
               <input
                 type="range"
                 min={TOUCH_PAD_SCALE.min}
                 max={TOUCH_PAD_SCALE.max}
                 step={TOUCH_PAD_SCALE.step}
-                value={touchPadPrefs.scale}
-                oninput={(e) => setTouchPadPrefs({ scale: Number(e.currentTarget.value) })}
+                value={touchScale}
+                oninput={(e) => setTouchScale(Number(e.currentTarget.value))}
                 class="accent-cyan-400"
               />
             </label>
@@ -718,18 +782,130 @@
             <label class="flex flex-col gap-1 text-[11px]">
               <div class="flex justify-between text-slate-300">
                 <span>Opacity</span>
-                <span class="font-mono text-cyan-300">{Math.round(touchPadPrefs.opacity * 100)}%</span>
+                <span class="font-mono text-cyan-300">{Math.round(touchOpacity * 100)}%</span>
               </div>
               <input
                 type="range"
                 min={TOUCH_PAD_OPACITY.min}
                 max={TOUCH_PAD_OPACITY.max}
                 step={TOUCH_PAD_OPACITY.step}
-                value={touchPadPrefs.opacity}
-                oninput={(e) => setTouchPadPrefs({ opacity: Number(e.currentTarget.value) })}
+                value={touchOpacity}
+                oninput={(e) => setTouchOpacity(Number(e.currentTarget.value))}
                 class="accent-cyan-400"
               />
             </label>
+
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] text-slate-300">Handedness</span>
+              <div class="flex gap-1 rounded-lg bg-black/25 p-0.5">
+                {#each HANDEDNESS_OPTIONS as option}
+                  <button
+                    type="button"
+                    onclick={() => setTouchPadPrefs({ handedness: option.value })}
+                    class={segClass(touchPadPrefs.handedness === option.value)}
+                  >
+                    {option.label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] text-slate-300">Stick base</span>
+              <div class="flex gap-1 rounded-lg bg-black/25 p-0.5">
+                {#each STICK_MODES as option}
+                  <button
+                    type="button"
+                    onclick={() => setTouchPadPrefs({ stickMode: option.value })}
+                    class={segClass(touchPadPrefs.stickMode === option.value)}
+                  >
+                    {option.label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
+            <label class="flex flex-col gap-1 text-[11px]">
+              <div class="flex justify-between text-slate-300">
+                <span>Stick deadzone</span>
+                <span class="font-mono text-cyan-300">{Math.round(touchPadPrefs.stickDeadzone * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={TOUCH_PAD_DEADZONE.min}
+                max={TOUCH_PAD_DEADZONE.max}
+                step={TOUCH_PAD_DEADZONE.step}
+                value={touchPadPrefs.stickDeadzone}
+                oninput={(e) => setTouchPadPrefs({ stickDeadzone: Number(e.currentTarget.value) })}
+                class="accent-cyan-400"
+              />
+            </label>
+
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] text-slate-300">Stick response</span>
+              <div class="flex gap-1 rounded-lg bg-black/25 p-0.5">
+                {#each CURVES as curve}
+                  <button
+                    type="button"
+                    onclick={() => setTouchPadPrefs({ stickCurve: curve.value })}
+                    class={segClass(touchPadPrefs.stickCurve === curve.value)}
+                  >
+                    {curve.label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
+            <label class="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+              <span>Slide up = more trigger pressure</span>
+              <input
+                type="checkbox"
+                checked={touchPadPrefs.triggerInvert}
+                onchange={(e) => setTouchPadPrefs({ triggerInvert: e.currentTarget.checked })}
+                class="h-4 w-4 accent-cyan-400"
+              />
+            </label>
+
+            <label class="flex flex-col gap-1 text-[11px]">
+              <div class="flex justify-between text-slate-300">
+                <span>Trigger start point</span>
+                <span class="font-mono text-cyan-300">{Math.round(touchPadPrefs.triggerStart * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={TOUCH_PAD_TRIGGER_START.min}
+                max={TOUCH_PAD_TRIGGER_START.max}
+                step={TOUCH_PAD_TRIGGER_START.step}
+                value={touchPadPrefs.triggerStart}
+                oninput={(e) => setTouchPadPrefs({ triggerStart: Number(e.currentTarget.value) })}
+                class="accent-cyan-400"
+              />
+            </label>
+
+            <div class="flex items-center justify-between gap-2 border-t border-white/10 pt-3">
+              <div>
+                <div class="text-[11px] font-semibold text-slate-200">Control layout</div>
+                <div class="text-[10px] text-slate-500">
+                  Opens the pad so the controls can be dragged into place
+                </div>
+              </div>
+              <div class="flex gap-1">
+                <button
+                  type="button"
+                  onclick={resetPadLayout}
+                  class="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:bg-white/10"
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  onclick={handleEditPadLayout}
+                  class="rounded-lg border border-cyan-400/40 bg-cyan-500/20 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/30"
+                >
+                  Edit layout
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

@@ -1,10 +1,19 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { PSButton } from '../../api/types';
   import type { InputManager } from '../manager';
+  import { applyStickResponse } from '../profiles';
   import { tapFeedback } from './feedback';
   import { dpadMask, stickVector, triggerValue } from './pad_geometry';
-  import { touchPadPrefs } from './padPrefs.svelte';
+  import {
+    PAD_LAYOUT_LIMIT,
+    padEdit,
+    saveTouchPadPrefs,
+    stopPadEditing,
+    touchPadPrefs,
+    type PadGroup,
+    type PadOrientation,
+  } from './padPrefs.svelte';
   import { TouchpadSurfaceController, type ActiveTouchVisual } from '../touchpad';
 
   interface Props {
@@ -32,6 +41,12 @@
   const STICK_RADIUS = 48;
 
   let portrait = $state(false);
+
+  const orientation = $derived<PadOrientation>(portrait ? 'portrait' : 'landscape');
+  const padScale = $derived(portrait ? touchPadPrefs.portraitScale : touchPadPrefs.scale);
+  const padOpacity = $derived(portrait ? touchPadPrefs.portraitOpacity : touchPadPrefs.opacity);
+  const mirrored = $derived(touchPadPrefs.handedness === 'left');
+  const editing = $derived(padEdit.active);
 
   // With the rails open the clusters stay clear of them; collapsed, they spread
   // out to the screen edges. Portrait never has room for side rails, so it
@@ -144,19 +159,72 @@
     return () => media.removeEventListener('change', sync);
   });
 
-  function floatToInt16(val: number): number {
-    if (val === 0) return 0;
-    if (val > 0) return Math.min(32767, Math.round(val * 32767));
-    return Math.max(-32768, Math.round(val * 32768));
+  function syncSticks(): void {
+    const [lx, ly] = applyStickResponse(
+      leftStick.normX,
+      leftStick.normY,
+      touchPadPrefs.stickDeadzone,
+      touchPadPrefs.stickCurve,
+    );
+    const [rx, ry] = applyStickResponse(
+      rightStick.normX,
+      rightStick.normY,
+      touchPadPrefs.stickDeadzone,
+      touchPadPrefs.stickCurve,
+    );
+    inputManager.setVirtualSticks(lx, ly, rx, ry);
   }
 
-  function syncSticks(): void {
-    inputManager.setVirtualSticks(
-      floatToInt16(leftStick.normX),
-      floatToInt16(leftStick.normY),
-      floatToInt16(rightStick.normX),
-      floatToInt16(rightStick.normY)
-    );
+  function groupStyle(
+    group: PadGroup,
+    originX: 'left' | 'right' | 'center',
+    originY: 'top' | 'bottom',
+  ): string {
+    const offset = touchPadPrefs.layout[orientation][group];
+    return `transform: translate(${offset.x}vw, ${offset.y}vh) scale(${padScale}); transform-origin: ${originX} ${originY};`;
+  }
+
+  interface DragState {
+    group: PadGroup;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    baseX: number;
+    baseY: number;
+  }
+
+  let drag: DragState | null = null;
+
+  function startDrag(group: PadGroup, e: PointerEvent): void {
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const offset = touchPadPrefs.layout[orientation][group];
+    drag = {
+      group,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      baseX: offset.x,
+      baseY: offset.y,
+    };
+  }
+
+  function moveDrag(e: PointerEvent): void {
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    const clamp = (value: number): number =>
+      Math.max(-PAD_LAYOUT_LIMIT, Math.min(PAD_LAYOUT_LIMIT, value));
+    const x = clamp(drag.baseX + ((e.clientX - drag.startX) / window.innerWidth) * 100);
+    const y = clamp(drag.baseY + ((e.clientY - drag.startY) / window.innerHeight) * 100);
+    touchPadPrefs.layout[orientation][drag.group] = { x, y };
+  }
+
+  function endDrag(e: PointerEvent): void {
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    drag = null;
+    saveTouchPadPrefs();
   }
 
   function isMaskActive(mask: number): boolean {
@@ -191,14 +259,18 @@
     target.setPointerCapture(e.pointerId);
     const rect = target.getBoundingClientRect();
 
-    // The neutral point is wherever the thumb landed, so no thumb has to find
-    // the pad's centre first.
+    // Floating puts the neutral point under the thumb; fixed keeps it at the
+    // pad's centre, like the physical stick.
+    const fixed = touchPadPrefs.stickMode === 'fixed';
+    const originX = fixed ? rect.left + rect.width / 2 : e.clientX;
+    const originY = fixed ? rect.top + rect.height / 2 : e.clientY;
+
     const next: StickState = {
       pointerId: e.pointerId,
-      originX: e.clientX,
-      originY: e.clientY,
-      baseX: e.clientX - rect.left,
-      baseY: e.clientY - rect.top,
+      originX,
+      originY,
+      baseX: originX - rect.left,
+      baseY: originY - rect.top,
       dx: 0,
       dy: 0,
       normX: 0,
@@ -285,7 +357,13 @@
 
   function updateTrigger(side: 'left' | 'right', e: PointerEvent): void {
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    setTrigger(side, triggerValue(rect.top, rect.height, e.clientY));
+    setTrigger(
+      side,
+      triggerValue(rect.top, rect.height, e.clientY, {
+        invert: touchPadPrefs.triggerInvert,
+        deadzone: touchPadPrefs.triggerStart,
+      }),
+    );
   }
 
   function handleTriggerDown(side: 'left' | 'right', e: PointerEvent): void {
@@ -313,34 +391,64 @@
     setTrigger(side, 0);
   }
 
-  onDestroy(() => {
-    touchpad.reset();
+  function releaseAll(): void {
     const activeMasks = new Set(Object.values(pressedMap));
     for (const mask of activeMasks) {
       inputManager.setVirtualButton(mask, false);
     }
+    pressedMap = {};
     applyDpad(0);
     dpadPointerId = null;
     l2PointerId = null;
     r2PointerId = null;
     setTrigger('left', 0);
     setTrigger('right', 0);
+    leftStick = idleStick();
+    rightStick = idleStick();
     inputManager.setVirtualSticks(0, 0, 0, 0);
+    touchpad.reset();
+  }
+
+  $effect(() => {
+    // Entering layout editing must not leave a held button stuck on the console.
+    if (editing) untrack(releaseAll);
   });
+
+  onDestroy(releaseAll);
 </script>
+
+{#snippet moveHandle(group: PadGroup)}
+  {#if editing}
+    <div
+      class="absolute inset-0 z-10 flex cursor-move touch-none items-center justify-center rounded-2xl border-2 border-dashed border-cyan-300/70 bg-cyan-400/10"
+      onpointerdown={(e) => startDrag(group, e)}
+      onpointermove={moveDrag}
+      onpointerup={endDrag}
+      onpointercancel={endDrag}
+      role="presentation"
+    >
+      <span
+        class="rounded bg-cyan-500/85 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-slate-950"
+      >
+        Move
+      </span>
+    </div>
+  {/if}
+{/snippet}
 
 <div
   class="pointer-events-none fixed inset-0 z-[25] flex flex-col justify-between select-none touch-none"
-  style="opacity: {touchPadPrefs.opacity}; transition: padding 200ms ease; {padInsets}"
+  style="opacity: {padOpacity}; transition: padding 200ms ease; {padInsets}"
   aria-label="Virtual DualSense overlay"
 >
   <!-- Top Row: Analog Triggers & Center System Buttons -->
-  <div class="flex items-start justify-between gap-2 pt-1">
+  <div class="flex items-start justify-between gap-2 pt-1 {mirrored ? 'flex-row-reverse' : ''}">
     <!-- L2 (analog) / L1 -->
     <div
-      class="pointer-events-auto flex items-center gap-2"
-      style="transform: scale({touchPadPrefs.scale}); transform-origin: left top;"
+      class="pointer-events-auto relative flex items-center gap-2 {mirrored ? 'flex-row-reverse' : ''}"
+      style={groupStyle('triggersLeft', mirrored ? 'right' : 'left', 'top')}
     >
+      {@render moveHandle('triggersLeft')}
       <div
         role="slider"
         aria-label="L2 Analog Trigger"
@@ -383,11 +491,10 @@
 
     <!-- Share & Options: below the HUD, which owns the very top centre. -->
     <div
-      class="pointer-events-auto flex items-center {portrait ? 'gap-2' : 'gap-3'}"
-      style="transform: scale({touchPadPrefs.scale}); transform-origin: center top; margin-top: {hudVisible
-        ? '48px'
-        : '0'};"
+      class="pointer-events-auto relative flex items-center {portrait ? 'gap-2' : 'gap-3'}"
+      style="{groupStyle('system', 'center', 'top')} margin-top: {hudVisible ? '48px' : '0'};"
     >
+      {@render moveHandle('system')}
       <button
         type="button"
         class="h-8 rounded-full border {portrait
@@ -422,9 +529,10 @@
 
     <!-- R1 / R2 (analog) -->
     <div
-      class="pointer-events-auto flex items-center gap-2"
-      style="transform: scale({touchPadPrefs.scale}); transform-origin: right top;"
+      class="pointer-events-auto relative flex items-center gap-2 {mirrored ? 'flex-row-reverse' : ''}"
+      style={groupStyle('triggersRight', mirrored ? 'left' : 'right', 'top')}
     >
+      {@render moveHandle('triggersRight')}
       <button
         type="button"
         class="h-9 w-12 rounded-xl border text-xs font-bold backdrop-blur-sm transition {isMaskActive(
@@ -472,7 +580,9 @@
       bind:this={touchpadEl}
       role="application"
       aria-label="PlayStation Touchpad"
-      class="relative h-full w-full max-w-2xl touch-none select-none overflow-hidden max-h-96"
+      class="relative h-full w-full max-w-2xl touch-none select-none overflow-hidden max-h-96 {editing
+        ? 'pointer-events-none opacity-40'
+        : 'pointer-events-auto'}"
       onpointerdown={handleTouchpadDown}
       onpointermove={handleTouchpadMove}
       onpointerup={handleTouchpadUp}
@@ -501,12 +611,17 @@
   </div>
 
   <!-- Bottom Row: Glide D-Pad + Floating Left Stick | Floating Right Stick + Face Buttons -->
-  <div class="flex items-end justify-between gap-2 pb-1">
+  <div class="flex items-end justify-between gap-2 pb-1 {mirrored ? 'flex-row-reverse' : ''}">
     <!-- Left Cluster -->
     <div
-      class="flex items-end gap-3 lg:gap-5 {portrait ? 'flex-col' : ''}"
-      style="transform: scale({touchPadPrefs.scale}); transform-origin: left bottom;"
+      class="relative flex items-end gap-3 lg:gap-5 {portrait
+        ? 'flex-col'
+        : mirrored
+          ? 'flex-row-reverse'
+          : ''}"
+      style={groupStyle('movement', mirrored ? 'right' : 'left', 'bottom')}
     >
+      {@render moveHandle('movement')}
       <!-- D-Pad: one glide surface; diagonals come from holding two directions. -->
       <div
         role="application"
@@ -608,9 +723,14 @@
 
     <!-- Right Cluster -->
     <div
-      class="flex items-end gap-3 lg:gap-5 {portrait ? 'flex-col-reverse' : ''}"
-      style="transform: scale({touchPadPrefs.scale}); transform-origin: right bottom;"
+      class="relative flex items-end gap-3 lg:gap-5 {portrait
+        ? 'flex-col-reverse'
+        : mirrored
+          ? 'flex-row-reverse'
+          : ''}"
+      style={groupStyle('action', mirrored ? 'left' : 'right', 'bottom')}
     >
+      {@render moveHandle('action')}
       <!-- Right Analog Stick (floating) -->
       <div
         role="slider"
@@ -726,4 +846,21 @@
       </div>
     </div>
   </div>
+
+  {#if editing}
+    <div class="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex justify-center safe-pb">
+      <div
+        class="pointer-events-auto flex items-center gap-3 rounded-full border border-cyan-400/40 bg-slate-950/90 px-4 py-2 shadow-lg backdrop-blur-md"
+      >
+        <span class="text-[11px] font-semibold text-cyan-100">Drag the highlighted controls</span>
+        <button
+          type="button"
+          onclick={stopPadEditing}
+          class="rounded-lg bg-cyan-500 px-3 py-1 text-[11px] font-bold text-slate-950 hover:bg-cyan-400"
+        >
+          Done
+        </button>
+      </div>
+    </div>
+  {/if}
 </div>

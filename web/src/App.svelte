@@ -13,6 +13,8 @@
   import type { ConnectedGamepadInfo } from './input/gamepad';
   import { InputManager } from './input/manager';
   import ControllerModal from './ui/ControllerModal.svelte';
+  import VirtualDualSense from './input/touch/VirtualDualSense.svelte';
+  import { padEdit } from './input/touch/padPrefs.svelte';
   import Dashboard from './ui/Dashboard.svelte';
   import PairingWizard from './ui/PairingWizard.svelte';
   import StreamView from './ui/StreamView.svelte';
@@ -338,6 +340,13 @@
   }}
   onSuccess={handlePairingSuccess}
 />
+
+<!-- Layout editing without a stream: a dark stage holding the real pad. -->
+{#if padEdit.active && !activeConsole}
+  <div class="fixed inset-0 z-40 bg-slate-950">
+    <VirtualDualSense {inputManager} railsOpen={false} />
+  </div>
+{/if}
 
 <ControllerModal
   open={controllerModalOpen}
