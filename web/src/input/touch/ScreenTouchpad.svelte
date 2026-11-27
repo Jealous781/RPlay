@@ -11,12 +11,9 @@
   interface Props {
     inputManager: InputManager;
     hintTrigger?: number;
-    // While the stream UI is hidden, the first tap only brings it back instead
-    // of also registering a touchpad click on the console.
-    uiVisible?: boolean;
   }
 
-  let { inputManager, hintTrigger = 0, uiVisible = true }: Props = $props();
+  let { inputManager, hintTrigger = 0 }: Props = $props();
 
   interface ClickRipple {
     id: number;
@@ -95,7 +92,7 @@
 
   function handlePointerDown(e: PointerEvent): void {
     e.preventDefault();
-    if (!uiVisible || !surfaceEl) return;
+    if (!surfaceEl) return;
     if (controller.pointerDown(e.pointerId, e.clientX, e.clientY, currentRect())) {
       try {
         surfaceEl.setPointerCapture(e.pointerId);

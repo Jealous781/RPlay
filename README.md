@@ -21,14 +21,14 @@ RPlay bridges your local PS4/PS5 directly to any modern browser over a **zero-tr
 - **Console Login PIN:** A passcode-protected PlayStation profile prompts for its PIN in the browser instead of failing.
 - **Type from Your Device (optional):** With **Typing: This device** selected, text fields on the console are filled from your phone or desktop keyboard.
 - **Both Legs in the HUD:** Alongside the browser's own WebRTC figures, the HUD shows packet loss, lost frames and bitrate for the console → server leg, which tells a LAN problem from a tailnet one.
-- **Phone Gyro, Fullscreen & Update Prompt:** The HUD has **GYRO** (use the phone's motion sensors as the controller gyro; experimental) and **FULL** (browser fullscreen, where supported). An installed PWA that outlives a server upgrade offers to reload instead of running stale code.
+- **Phone Gyro, Fullscreen & Update Prompt:** The side rails have **GYRO** (use the phone's motion sensors as the controller gyro; experimental) and **FULL** (browser fullscreen, where supported). An installed PWA that outlives a server upgrade offers to reload instead of running stale code.
 - **One Owner per Console:** A second device that presses Play is told who is streaming and has to choose **Take Over**; the first device is told the session moved instead of fighting for it.
 - **Universal Controller Engine:**
   - **Backbone One & MFi (Day-1 iOS PWA Target):** Built-in chord preset (`Medium Home` `0.2–0.85s` → PS Button, `Long Home` `>= 0.85s` → Hold PS Button, `Medium Capture` `0.2–0.85s` → Touchpad Click, `Long Capture` `>= 0.85s` → Share/Create, `Options + Capture` → PS Home fallback, short taps `< 0.2s` ignored), a toggleable **Full-Screen Virtual Touchpad** (`TOUCH`, default ON on touchscreens), and auto-dimming 16:9 side-margin touch rails (`PillarboxControls`).
   - **Nintendo (Switch Pro / Joy-Con):** Automatic VID `0x057e` detection and positional vs. labeled face-button swap toggle.
   - **DInput & Generic Pads:** Built-in `SDL_GameControllerDB` parser, VID/PID matching (Chromium & Firefox ID formats), radial deadzones, response curves (`linear`, `precise`, `aggressive`), and an interactive browser remapper.
   - **Sony DualSense / DS4 & Switch Pro WebHID:** Opt-in Desktop Chromium WebHID drivers for native 2-point touchpad, 6-axis IMU, PS/MicMute capture, rumble, DualSense lightbar, and adaptive trigger reports.
-  - **Controller-Free Touch Fallback:** Toggleable full on-screen `VirtualDualSense` overlay.
+  - **Controller-Free Touch Fallback:** Toggleable full on-screen `VirtualDualSense` overlay with floating sticks, a glide D-pad, analog triggers and a central touchpad.
 - **Mock Console Mode (`--mock`):** Built-in deterministic mock PS5 emitting a 30 fps H.264 bitstream, silent 20 ms Opus frames, and `L2+R2` rumble feedback for testing without a physical console.
 
 ---
@@ -172,7 +172,7 @@ Because short presses of Backbone's Capture or orange Home button open the Backb
 | **`Capture` (long hold `>= 0.85s`)** | **Share / Create** | Held until release |
 | **`Options` + `Capture`** | **PS Home (Fallback)** | Suppresses Options/Share while chord is held |
 | **Full-Screen Virtual Touchpad (`TOUCH`)** | **2-Finger `1920×943` Touchpad + Click** | Default ON on mobile touchscreens: 1/2-finger swipe, tap = positional click, double-tap & hold = held click |
-| **Left/Right Pillarbox Rails** | **PS**, **Create**, **TOUCH**, **PAD**, **1920×943 Touchpad**, **Mic Mute**, **HUD**, **Fit 16:9 / Fill**, **Sleep** | Disappear automatically during controller play (and after 4s idle); tap screen or move mouse to bring back |
+| **Left/Right Pillarbox Rails** | **PS**, **Create**, **TOUCH**, **PAD**, **Mic Mute**, **HUD**, **Fit 16:9 / Fill**, **Fullscreen**, **Gyro**, **Sleep** | Compact corner cards that leave the screen middle free; collapse to a small edge tab (or automatically during controller play); the open/closed state is remembered |
 
 Chord mode can be toggled or customized per controller inside the **Controller Configuration** modal.
 
@@ -209,7 +209,7 @@ Chord mode can be toggled or customized per controller inside the **Controller C
 
 | Controller Family | Transport Tier | Supported Capabilities |
 | :--- | :--- | :--- |
-| **Backbone One / MFi** | Tier 1 (Gamepad API) | Sticks, triggers, face/shoulder/D-pad, Backbone chords, Pillarbox Touchpad/PS/Mute |
+| **Backbone One / MFi** | Tier 1 (Gamepad API) | Sticks, triggers, face/shoulder/D-pad, Backbone chords, Pillarbox PS/Create/Mute |
 | **Xbox / XInput** | Tier 1 (Gamepad API) | Full standard layout + `vibrationActuator` dual-rumble (Chromium/supported browsers) |
 | **Nintendo Switch Pro / Joy-Con** | Tier 1 (Gamepad API) + Tier 2 (WebHID) | Auto VID `0x057e` detection, positional vs. labeled face-button swap; Switch Pro gyro via WebHID |
 | **DInput / Generic (8BitDo, Logitech, etc.)** | Tier 1 (Gamepad API + `SDL_GameControllerDB`) | VID/PID & hat axis (`h0.*`) mapping + interactive per-button remapper UI |

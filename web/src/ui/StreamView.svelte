@@ -47,6 +47,7 @@
   const MOTION_STORAGE_KEY = 'rplay_device_motion_v1';
   const VIRTUAL_PAD_STORAGE_KEY = 'rplay_virtual_pad_v1';
   const ROTATE_HINT_STORAGE_KEY = 'rplay_rotate_hint_v1';
+  const RAILS_OPEN_STORAGE_KEY = 'rplay_rails_open_v1';
 
   const touchDevice = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
 
@@ -83,6 +84,14 @@
     }
   }
 
+  function loadInitialRailsOpen(): boolean {
+    try {
+      return localStorage.getItem(RAILS_OPEN_STORAGE_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  }
+
   let videoEl = $state<HTMLVideoElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let mediaUnlocked = $state(false);
@@ -91,7 +100,7 @@
   let graceSecondsRemaining = $state(20);
   let showHud = $state(true);
   let showVirtualPad = $state(loadInitialVirtualPad());
-  let uiVisible = $state(true);
+  let railsOpen = $state(loadInitialRailsOpen());
   let screenTouchpad = $state(loadInitialScreenTouchpad());
   let touchpadHintKey = $state(0);
   let fitMode = $state<'fit' | 'fill'>('fit');
@@ -137,7 +146,6 @@
   const sessionBlocked = $derived(sessionOver || streamState === 'busy');
 
   let activeSession: StreamSession | null = null;
-  let uiHideTimer: ReturnType<typeof setTimeout> | null = null;
   let micErrorTimer: ReturnType<typeof setTimeout> | null = null;
 
   function clearMicError(): void {
@@ -157,44 +165,22 @@
     }, 3500);
   }
 
-  function clearUiHideTimer(): void {
-    if (uiHideTimer !== null) {
-      clearTimeout(uiHideTimer);
-      uiHideTimer = null;
+  function setRailsOpen(next: boolean): void {
+    railsOpen = next;
+    try {
+      localStorage.setItem(RAILS_OPEN_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // Ignore storage restrictions
     }
-  }
-
-  function scheduleUiAutoHide(): void {
-    clearUiHideTimer();
-    if (!mediaUnlocked || showVirtualPad || sessionBlocked) {
-      return;
-    }
-    uiHideTimer = setTimeout(() => {
-      uiVisible = false;
-      uiHideTimer = null;
-    }, 4000);
-  }
-
-  function revealUi(): void {
-    uiVisible = true;
-    scheduleUiAutoHide();
-  }
-
-  function hideUiFromController(): void {
-    if (!mediaUnlocked || showVirtualPad || sessionBlocked) {
-      return;
-    }
-    clearUiHideTimer();
-    uiVisible = false;
   }
 
   $effect(() => {
     inputManager.setOnPhysicalActivity(() => {
-      hideUiFromController();
+      // A physical controller means the on-screen chrome is only in the way.
+      if (railsOpen) setRailsOpen(false);
     });
     return () => {
       inputManager.setOnPhysicalActivity(null);
-      clearUiHideTimer();
       clearMicError();
     };
   });
@@ -314,7 +300,6 @@
     if (!activeSession) return;
     activeSession.unlockMedia();
     mediaUnlocked = true;
-    revealUi();
     if (motionWanted) {
       // iOS only grants sensor access from inside a user gesture, so this tap
       // is also the moment to resume a preference saved earlier.
@@ -512,15 +497,6 @@
     return 'Session Ended';
   }
 </script>
-
-<svelte:window
-  onpointerdown={() => revealUi()}
-  onpointermove={(e) => {
-    if (e.pointerType === 'mouse') {
-      revealUi();
-    }
-  }}
-/>
 
 <div class="fixed inset-0 z-10 overflow-hidden bg-black text-slate-100 select-none touch-none">
   <!-- Fullscreen Video Element (carries audio track in HEVC mode) + WebCodecs HEVC Canvas -->
@@ -794,26 +770,19 @@
 
   <!-- Collapsible Telemetry HUD -->
   {#if showHud}
-    <div
-      class="pointer-events-none fixed inset-x-0 top-2 z-20 flex justify-center px-20 safe-pt transition-opacity duration-300 {uiVisible ||
-      showVirtualPad
-        ? 'opacity-100'
-        : 'opacity-0'}"
-    >
+    <div class="pointer-events-none fixed inset-x-0 top-2 z-10 flex justify-center px-20 safe-pt">
       <div
-        class="{uiVisible || showVirtualPad
-          ? 'pointer-events-auto'
-          : 'pointer-events-none'} flex flex-wrap items-center gap-2 rounded-full border border-white/15 bg-slate-950/75 px-3.5 py-1 text-[11px] text-slate-200 shadow-lg backdrop-blur-md"
+        class="pointer-events-none flex flex-wrap items-center gap-2 rounded-full border border-white/15 bg-slate-950/75 px-3.5 py-1 text-[11px] text-slate-200 shadow-lg backdrop-blur-md"
       >
         <span class="inline-flex items-center gap-1.5 font-semibold text-white">
           <span class="h-2 w-2 rounded-full {stateDotClass(streamState)}"></span>
           {consoleRecord.name}
         </span>
         <span class="text-slate-500">|</span>
-        <span class="font-mono">{stats.resolution || settings.resolution}</span>
+        <span class="hidden font-mono sm:inline">{stats.resolution || settings.resolution}</span>
         {#if settings.codec === 'h265'}
           <span
-            class="rounded px-1.5 py-0.5 text-[10px] font-semibold {settings.hdr
+            class="hidden rounded px-1.5 py-0.5 text-[10px] font-semibold sm:inline {settings.hdr
               ? 'bg-amber-500/20 text-amber-200'
               : 'bg-cyan-500/20 text-cyan-200'}"
           >
@@ -821,9 +790,9 @@
           </span>
         {/if}
         <span class="font-mono text-cyan-300">{Math.round(stats.fps)} fps</span>
-        <span class="font-mono">{Math.round(stats.rttMs)} ms RTT</span>
+        <span class="hidden font-mono sm:inline">{Math.round(stats.rttMs)} ms RTT</span>
         <span class="font-mono hidden sm:inline">{stats.jitterMs.toFixed(1)} ms jitter</span>
-        <span class="font-mono">{Math.round(stats.bitrateKbps)} kbps</span>
+        <span class="hidden font-mono sm:inline">{Math.round(stats.bitrateKbps)} kbps</span>
         <span class="font-mono {stats.packetLossPct > 1 ? 'text-amber-300' : 'text-slate-300'}">
           {stats.packetLossPct.toFixed(1)}% loss
         </span>
@@ -841,7 +810,9 @@
           </span>
         {/if}
         {#if activeController}
-          <span class="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+          <span
+            class="hidden rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 sm:inline"
+          >
             {activeController.kind.toUpperCase()}
           </span>
         {/if}
@@ -850,74 +821,41 @@
             WebHID
           </span>
         {/if}
-        <button
-          type="button"
-          onclick={() => activeSession?.requestKeyframe()}
-          class="min-h-9 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-white/20"
-          title="Request Video Keyframe"
-        >
-          IDR
-        </button>
-        {#if motionAvailable}
-          <button
-            type="button"
-            aria-pressed={motionActive}
-            onclick={handleToggleMotion}
-            class="min-h-9 rounded px-2.5 py-1 text-[11px] font-semibold {motionActive
-              ? 'bg-cyan-500/30 text-cyan-200'
-              : 'bg-white/10 text-slate-200 hover:bg-white/20'}"
-            title="Use this device's motion sensors as the controller gyro (experimental)"
-          >
-            GYRO
-          </button>
-        {/if}
-        {#if fullscreenAvailable}
-          <button
-            type="button"
-            aria-pressed={isFullscreen}
-            onclick={handleToggleFullscreen}
-            class="min-h-9 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-white/20"
-            title={isFullscreen ? 'Leave fullscreen' : 'Enter fullscreen'}
-          >
-            {isFullscreen ? 'EXIT FULL' : 'FULL'}
-          </button>
-        {/if}
       </div>
     </div>
   {/if}
 
   <!-- Full-Screen Mobile Virtual Touchpad (1920x943 multi-touch + tap click) -->
   {#if mediaUnlocked && screenTouchpad && !showVirtualPad && !sessionBlocked}
-    <ScreenTouchpad {inputManager} hintTrigger={touchpadHintKey} {uiVisible} />
+    <ScreenTouchpad {inputManager} hintTrigger={touchpadHintKey} />
   {/if}
 
   <!-- Toggleable Full Virtual DualSense -->
   {#if showVirtualPad}
-    <VirtualDualSense {inputManager} hudVisible={showHud} />
+    <VirtualDualSense {inputManager} hudVisible={showHud} {railsOpen} />
   {/if}
 
   <!-- Backbone Landscape Pillarbox Side Rails -->
   <PillarboxControls
     {inputManager}
-    visible={uiVisible || showVirtualPad || !mediaUnlocked}
+    visible={railsOpen}
     {showVirtualPad}
     {screenTouchpad}
     {showHud}
     {fitMode}
     {micMuted}
-    onToggleVirtualPad={() => {
-      setVirtualPad(!showVirtualPad);
-      if (showVirtualPad) {
-        clearUiHideTimer();
-        uiVisible = true;
-      } else {
-        revealUi();
-      }
-    }}
+    {fullscreenAvailable}
+    {isFullscreen}
+    {motionAvailable}
+    {motionActive}
+    onToggleRails={() => setRailsOpen(!railsOpen)}
+    onToggleVirtualPad={() => setVirtualPad(!showVirtualPad)}
     onToggleScreenTouchpad={handleToggleScreenTouchpad}
     onToggleHud={() => (showHud = !showHud)}
     onToggleFitMode={() => (fitMode = fitMode === 'fit' ? 'fill' : 'fit')}
     onToggleMicMute={handleToggleMicMute}
+    onToggleFullscreen={handleToggleFullscreen}
+    onToggleMotion={handleToggleMotion}
     {onOpenControllerModal}
     onDisconnect={handleDisconnect}
     onSleep={handleSleep}

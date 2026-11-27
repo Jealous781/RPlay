@@ -5,13 +5,15 @@
   import { tapFeedback } from './feedback';
   import { dpadMask, stickVector, triggerValue } from './pad_geometry';
   import { touchPadPrefs } from './padPrefs.svelte';
+  import { TouchpadSurfaceController, type ActiveTouchVisual } from '../touchpad';
 
   interface Props {
     inputManager: InputManager;
     hudVisible?: boolean;
+    railsOpen?: boolean;
   }
 
-  let { inputManager, hudVisible = false }: Props = $props();
+  let { inputManager, hudVisible = false, railsOpen = true }: Props = $props();
 
   interface StickState {
     pointerId: number | null;
@@ -28,6 +30,14 @@
   }
 
   const STICK_RADIUS = 48;
+
+  // With the rails open the clusters stay clear of them; collapsed, they spread
+  // out to the screen edges for a wider, more natural grip.
+  const padInsets = $derived(
+    railsOpen
+      ? 'padding-left: calc(env(safe-area-inset-left, 0px) + 6rem); padding-right: calc(env(safe-area-inset-right, 0px) + 6rem);'
+      : 'padding-left: calc(env(safe-area-inset-left, 0px) + 0.75rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.75rem);',
+  );
 
   const idleStick = (): StickState => ({
     pointerId: null,
@@ -52,6 +62,72 @@
   let dpadPointerId: number | null = null;
   let l2PointerId: number | null = null;
   let r2PointerId: number | null = null;
+
+  // The centre of the screen is the DualSense touchpad.
+  let touchpadEl = $state<HTMLDivElement | null>(null);
+  let touchpadTouches = $state<ActiveTouchVisual[]>([]);
+  let touchpadChromeVisible = $state(true);
+
+  const touchpad = new TouchpadSurfaceController({
+    onTouch: (slot, point) => {
+      inputManager.setTouchPoint(slot, point);
+    },
+    onClickChange: (pressed) => {
+      inputManager.setVirtualButton(PSButton.Touchpad, pressed);
+    },
+    onVisualsChange: (visuals) => {
+      touchpadTouches = visuals;
+    },
+    onClickFeedback: () => {
+      tapFeedback();
+    },
+  });
+
+  function touchpadRect() {
+    return (
+      touchpadEl?.getBoundingClientRect() ?? { left: 0, top: 0, width: 1, height: 1 }
+    );
+  }
+
+  function handleTouchpadDown(e: PointerEvent): void {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!touchpadEl) return;
+    if (touchpad.pointerDown(e.pointerId, e.clientX, e.clientY, touchpadRect())) {
+      try {
+        touchpadEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic or non-capturable pointers
+      }
+    }
+  }
+
+  function handleTouchpadMove(e: PointerEvent): void {
+    if (!touchpadEl) return;
+    e.preventDefault();
+    touchpad.pointerMove(e.pointerId, e.clientX, e.clientY, touchpadRect());
+  }
+
+  function handleTouchpadUp(e: PointerEvent): void {
+    if (!touchpadEl) return;
+    e.preventDefault();
+    touchpad.pointerUp(e.pointerId, e.clientX, e.clientY, touchpadRect(), false);
+  }
+
+  function handleTouchpadCancel(e: PointerEvent): void {
+    if (!touchpadEl) return;
+    e.preventDefault();
+    touchpad.pointerUp(e.pointerId, e.clientX, e.clientY, touchpadRect(), true);
+  }
+
+  // The touchpad stays usable, but its outline and hint fade out once the pad
+  // has settled so the middle of the screen stays clean.
+  $effect(() => {
+    const timer = setTimeout(() => {
+      touchpadChromeVisible = false;
+    }, 2000);
+    return () => clearTimeout(timer);
+  });
 
   function floatToInt16(val: number): number {
     if (val === 0) return 0;
@@ -223,6 +299,7 @@
   }
 
   onDestroy(() => {
+    touchpad.reset();
     const activeMasks = new Set(Object.values(pressedMap));
     for (const mask of activeMasks) {
       inputManager.setVirtualButton(mask, false);
@@ -238,8 +315,8 @@
 </script>
 
 <div
-  class="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between px-16 py-3 sm:px-24 sm:py-4 select-none touch-none"
-  style="opacity: {touchPadPrefs.opacity};"
+  class="pointer-events-none fixed inset-0 z-[25] flex flex-col justify-between py-3 sm:py-4 select-none touch-none"
+  style="opacity: {touchPadPrefs.opacity}; transition: padding 200ms ease; {padInsets}"
   aria-label="Virtual DualSense overlay"
 >
   <!-- Top Row: Analog Triggers & Center System Buttons -->
@@ -370,18 +447,52 @@
     </div>
   </div>
 
+  <!-- Centre: the DualSense touchpad (1920x943, 2-finger + tap-to-click) -->
+  <div class="pointer-events-none flex min-h-0 flex-1 items-center justify-center px-2 py-2">
+    <div
+      bind:this={touchpadEl}
+      role="application"
+      aria-label="PlayStation Touchpad"
+      class="relative h-full w-full max-w-2xl touch-none select-none overflow-hidden"
+      onpointerdown={handleTouchpadDown}
+      onpointermove={handleTouchpadMove}
+      onpointerup={handleTouchpadUp}
+      onpointercancel={handleTouchpadCancel}
+    >
+      <div
+        class="pointer-events-none absolute inset-0 rounded-2xl border border-cyan-400/20 bg-slate-900/25 transition-opacity duration-700 {touchpadChromeVisible
+          ? 'opacity-100'
+          : 'opacity-0'}"
+      >
+        <span
+          class="absolute inset-x-0 top-1.5 text-center text-[9px] font-bold uppercase tracking-[0.2em] text-cyan-300/40"
+        >
+          Touchpad · Tap = Click
+        </span>
+      </div>
+      {#each touchpadTouches as touch (touch.pointerId)}
+        <div
+          class="pointer-events-none absolute h-10 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 {touch.clickHeld
+            ? 'border-emerald-300 bg-emerald-400/25'
+            : 'border-cyan-300/80 bg-cyan-400/20'}"
+          style="left: {touch.pctX}%; top: {touch.pctY}%;"
+        ></div>
+      {/each}
+    </div>
+  </div>
+
   <!-- Bottom Row: Glide D-Pad + Floating Left Stick | Floating Right Stick + Face Buttons -->
   <div class="flex items-end justify-between gap-2 pb-1">
     <!-- Left Cluster -->
     <div
-      class="flex items-end gap-3 sm:gap-5"
+      class="flex items-end gap-3 lg:gap-5"
       style="transform: scale({touchPadPrefs.scale}); transform-origin: left bottom;"
     >
       <!-- D-Pad: one glide surface; diagonals come from holding two directions. -->
       <div
         role="application"
         aria-label="D-Pad"
-        class="pointer-events-auto grid h-28 w-28 touch-none select-none grid-cols-3 grid-rows-3 gap-1 sm:h-32 sm:w-32"
+        class="pointer-events-auto grid h-28 w-28 touch-none select-none grid-cols-3 grid-rows-3 gap-1 lg:h-32 lg:w-32"
         onpointerdown={handleDpadDown}
         onpointermove={handleDpadMove}
         onpointerup={handleDpadUp}
@@ -449,7 +560,7 @@
         aria-valuemin={-1}
         aria-valuemax={1}
         aria-valuenow={Math.round(leftStick.normX * 100) / 100}
-        class="pointer-events-auto relative h-28 w-28 touch-none select-none rounded-full border border-white/20 bg-slate-950/45 backdrop-blur-sm sm:h-32 sm:w-32"
+        class="pointer-events-auto relative h-28 w-28 touch-none select-none rounded-full border border-white/20 bg-slate-950/45 backdrop-blur-sm lg:h-32 lg:w-32"
         onpointerdown={(e) => handleStickDown('left', e)}
         onpointermove={(e) => handleStickMove('left', e)}
         onpointerup={(e) => handleStickUp('left', e)}
@@ -478,7 +589,7 @@
 
     <!-- Right Cluster -->
     <div
-      class="flex items-end gap-3 sm:gap-5"
+      class="flex items-end gap-3 lg:gap-5"
       style="transform: scale({touchPadPrefs.scale}); transform-origin: right bottom;"
     >
       <!-- Right Analog Stick (floating) -->
@@ -489,7 +600,7 @@
         aria-valuemin={-1}
         aria-valuemax={1}
         aria-valuenow={Math.round(rightStick.normX * 100) / 100}
-        class="pointer-events-auto relative h-28 w-28 touch-none select-none rounded-full border border-white/20 bg-slate-950/45 backdrop-blur-sm sm:h-32 sm:w-32"
+        class="pointer-events-auto relative h-28 w-28 touch-none select-none rounded-full border border-white/20 bg-slate-950/45 backdrop-blur-sm lg:h-32 lg:w-32"
         onpointerdown={(e) => handleStickDown('right', e)}
         onpointermove={(e) => handleStickMove('right', e)}
         onpointerup={(e) => handleStickUp('right', e)}
@@ -516,7 +627,7 @@
       </div>
 
       <!-- PlayStation Face Buttons -->
-      <div class="pointer-events-auto grid h-28 w-28 grid-cols-3 grid-rows-3 gap-1 sm:h-32 sm:w-32">
+      <div class="pointer-events-auto grid h-28 w-28 grid-cols-3 grid-rows-3 gap-1 lg:h-32 lg:w-32">
         <div></div>
         <button
           type="button"
