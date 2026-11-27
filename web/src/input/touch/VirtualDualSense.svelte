@@ -2,17 +2,24 @@
   import { onDestroy } from 'svelte';
   import { PSButton } from '../../api/types';
   import type { InputManager } from '../manager';
+  import { tapFeedback } from './feedback';
+  import { dpadMask, stickVector, triggerValue } from './pad_geometry';
+  import { touchPadPrefs } from './padPrefs.svelte';
 
   interface Props {
     inputManager: InputManager;
+    hudVisible?: boolean;
   }
 
-  let { inputManager }: Props = $props();
+  let { inputManager, hudVisible = false }: Props = $props();
 
   interface StickState {
     pointerId: number | null;
     originX: number;
     originY: number;
+    // Where the thumb landed inside the zone, for drawing the base there.
+    baseX: number;
+    baseY: number;
     dx: number;
     dy: number;
     normX: number;
@@ -20,29 +27,31 @@
     active: boolean;
   }
 
-  const MAX_STICK_RADIUS = 44;
+  const STICK_RADIUS = 48;
+
+  const idleStick = (): StickState => ({
+    pointerId: null,
+    originX: 0,
+    originY: 0,
+    baseX: 0,
+    baseY: 0,
+    dx: 0,
+    dy: 0,
+    normX: 0,
+    normY: 0,
+    active: false,
+  });
 
   let pressedMap = $state<Record<number, number>>({});
-  let leftStick = $state<StickState>({
-    pointerId: null,
-    originX: 0,
-    originY: 0,
-    dx: 0,
-    dy: 0,
-    normX: 0,
-    normY: 0,
-    active: false,
-  });
-  let rightStick = $state<StickState>({
-    pointerId: null,
-    originX: 0,
-    originY: 0,
-    dx: 0,
-    dy: 0,
-    normX: 0,
-    normY: 0,
-    active: false,
-  });
+  let leftStick = $state<StickState>(idleStick());
+  let rightStick = $state<StickState>(idleStick());
+  let dpadPressed = $state(0);
+  let l2Value = $state(0);
+  let r2Value = $state(0);
+
+  let dpadPointerId: number | null = null;
+  let l2PointerId: number | null = null;
+  let r2PointerId: number | null = null;
 
   function floatToInt16(val: number): number {
     if (val === 0) return 0;
@@ -59,30 +68,20 @@
     );
   }
 
-  function syncTriggers(map: Record<number, number>): void {
-    const masks = Object.values(map);
-    const l2 = masks.includes(PSButton.L2) ? 255 : 0;
-    const r2 = masks.includes(PSButton.R2) ? 255 : 0;
-    inputManager.setVirtualTriggers(l2, r2);
-  }
-
   function isMaskActive(mask: number): boolean {
     return Object.values(pressedMap).includes(mask);
   }
 
-  function pressButton(mask: number, e: PointerEvent, hasTrigger = false): void {
+  function pressButton(mask: number, e: PointerEvent): void {
     e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    const next = { ...pressedMap, [e.pointerId]: mask };
-    pressedMap = next;
+    pressedMap = { ...pressedMap, [e.pointerId]: mask };
     inputManager.setVirtualButton(mask, true);
-    if (hasTrigger) {
-      syncTriggers(next);
-    }
+    tapFeedback();
   }
 
-  function releaseButton(mask: number, e: PointerEvent, hasTrigger = false): void {
+  function releaseButton(mask: number, e: PointerEvent): void {
     e.preventDefault();
     e.stopPropagation();
     if (!(e.pointerId in pressedMap)) return;
@@ -91,9 +90,6 @@
     pressedMap = next;
     if (!Object.values(next).includes(mask)) {
       inputManager.setVirtualButton(mask, false);
-      if (hasTrigger) {
-        syncTriggers(next);
-      }
     }
   }
 
@@ -103,13 +99,15 @@
     const target = e.currentTarget as HTMLElement;
     target.setPointerCapture(e.pointerId);
     const rect = target.getBoundingClientRect();
-    const centerX = rect.left + rect.width / 2;
-    const centerY = rect.top + rect.height / 2;
 
-    const nextState: StickState = {
+    // The neutral point is wherever the thumb landed, so no thumb has to find
+    // the pad's centre first.
+    const next: StickState = {
       pointerId: e.pointerId,
-      originX: centerX,
-      originY: centerY,
+      originX: e.clientX,
+      originY: e.clientY,
+      baseX: e.clientX - rect.left,
+      baseY: e.clientY - rect.top,
       dx: 0,
       dy: 0,
       normX: 0,
@@ -117,34 +115,20 @@
       active: true,
     };
 
-    if (side === 'left') leftStick = nextState;
-    else rightStick = nextState;
-
-    updateStickPosition(side, e.clientX, e.clientY);
+    if (side === 'left') leftStick = next;
+    else rightStick = next;
+    syncSticks();
   }
 
   function handleStickMove(side: 'left' | 'right', e: PointerEvent): void {
     const current = side === 'left' ? leftStick : rightStick;
     if (!current.active || current.pointerId !== e.pointerId) return;
     e.preventDefault();
-    updateStickPosition(side, e.clientX, e.clientY);
-  }
 
-  function updateStickPosition(side: 'left' | 'right', clientX: number, clientY: number): void {
-    const current = side === 'left' ? leftStick : rightStick;
-    let dx = clientX - current.originX;
-    let dy = clientY - current.originY;
-    const dist = Math.hypot(dx, dy);
-    if (dist > MAX_STICK_RADIUS) {
-      const scale = MAX_STICK_RADIUS / dist;
-      dx *= scale;
-      dy *= scale;
-    }
-
-    const normX = Math.max(-1, Math.min(1, dx / MAX_STICK_RADIUS));
-    const normY = Math.max(-1, Math.min(1, dy / MAX_STICK_RADIUS));
-
-    const updated: StickState = { ...current, dx, dy, normX, normY };
+    const updated: StickState = {
+      ...current,
+      ...stickVector(current.originX, current.originY, e.clientX, e.clientY, STICK_RADIUS),
+    };
     if (side === 'left') leftStick = updated;
     else rightStick = updated;
     syncSticks();
@@ -156,19 +140,86 @@
     e.preventDefault();
     e.stopPropagation();
 
-    const reset: StickState = {
-      pointerId: null,
-      originX: 0,
-      originY: 0,
-      dx: 0,
-      dy: 0,
-      normX: 0,
-      normY: 0,
-      active: false,
-    };
-    if (side === 'left') leftStick = reset;
-    else rightStick = reset;
+    if (side === 'left') leftStick = idleStick();
+    else rightStick = idleStick();
     syncSticks();
+  }
+
+  function applyDpad(mask: number): void {
+    const changed = mask ^ dpadPressed;
+    if (changed === 0) return;
+    for (const bit of [PSButton.DpadUp, PSButton.DpadDown, PSButton.DpadLeft, PSButton.DpadRight]) {
+      if (changed & bit) {
+        inputManager.setVirtualButton(bit, (mask & bit) !== 0);
+      }
+    }
+    dpadPressed = mask;
+  }
+
+  function updateDpad(e: PointerEvent): void {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const dx = e.clientX - (rect.left + rect.width / 2);
+    const dy = e.clientY - (rect.top + rect.height / 2);
+    applyDpad(dpadMask(dx, dy, Math.min(rect.width, rect.height) / 2));
+  }
+
+  function handleDpadDown(e: PointerEvent): void {
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dpadPointerId = e.pointerId;
+    updateDpad(e);
+  }
+
+  function handleDpadMove(e: PointerEvent): void {
+    if (dpadPointerId !== e.pointerId) return;
+    e.preventDefault();
+    updateDpad(e);
+  }
+
+  function handleDpadUp(e: PointerEvent): void {
+    if (dpadPointerId !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dpadPointerId = null;
+    applyDpad(0);
+  }
+
+  function setTrigger(side: 'left' | 'right', value: number): void {
+    if (side === 'left') l2Value = value;
+    else r2Value = value;
+    inputManager.setVirtualTriggers(l2Value, r2Value);
+    inputManager.setVirtualButton(side === 'left' ? PSButton.L2 : PSButton.R2, value > 0);
+  }
+
+  function updateTrigger(side: 'left' | 'right', e: PointerEvent): void {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setTrigger(side, triggerValue(rect.top, rect.height, e.clientY));
+  }
+
+  function handleTriggerDown(side: 'left' | 'right', e: PointerEvent): void {
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    if (side === 'left') l2PointerId = e.pointerId;
+    else r2PointerId = e.pointerId;
+    updateTrigger(side, e);
+    tapFeedback();
+  }
+
+  function handleTriggerMove(side: 'left' | 'right', e: PointerEvent): void {
+    if ((side === 'left' ? l2PointerId : r2PointerId) !== e.pointerId) return;
+    e.preventDefault();
+    updateTrigger(side, e);
+  }
+
+  function handleTriggerUp(side: 'left' | 'right', e: PointerEvent): void {
+    if ((side === 'left' ? l2PointerId : r2PointerId) !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (side === 'left') l2PointerId = null;
+    else r2PointerId = null;
+    setTrigger(side, 0);
   }
 
   onDestroy(() => {
@@ -176,32 +227,53 @@
     for (const mask of activeMasks) {
       inputManager.setVirtualButton(mask, false);
     }
+    applyDpad(0);
+    dpadPointerId = null;
+    l2PointerId = null;
+    r2PointerId = null;
+    setTrigger('left', 0);
+    setTrigger('right', 0);
     inputManager.setVirtualSticks(0, 0, 0, 0);
-    inputManager.setVirtualTriggers(0, 0);
   });
 </script>
 
 <div
   class="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between px-16 py-3 sm:px-24 sm:py-4 select-none touch-none"
+  style="opacity: {touchPadPrefs.opacity};"
   aria-label="Virtual DualSense overlay"
 >
-  <!-- Top Row: Triggers & Center System Buttons -->
+  <!-- Top Row: Analog Triggers & Center System Buttons -->
   <div class="flex items-start justify-between gap-2 pt-1">
-    <!-- L2 / L1 -->
-    <div class="pointer-events-auto flex items-center gap-2">
-      <button
-        type="button"
-        class="h-10 w-14 rounded-xl border text-xs font-bold backdrop-blur-sm transition {isMaskActive(
-          PSButton.L2
-        )
-          ? 'border-cyan-400 bg-cyan-500/35 text-white'
+    <!-- L2 (analog) / L1 -->
+    <div
+      class="pointer-events-auto flex items-center gap-2"
+      style="transform: scale({touchPadPrefs.scale}); transform-origin: left top;"
+    >
+      <div
+        role="slider"
+        aria-label="L2 Analog Trigger"
+        tabindex="-1"
+        aria-valuemin={0}
+        aria-valuemax={255}
+        aria-valuenow={l2Value}
+        class="relative h-24 w-14 touch-none select-none overflow-hidden rounded-xl border text-xs font-bold backdrop-blur-sm transition {l2Value >
+        0
+          ? 'border-cyan-400 bg-slate-900/70 text-white'
           : 'border-white/15 bg-slate-900/55 text-slate-200'}"
-        onpointerdown={(e) => pressButton(PSButton.L2, e, true)}
-        onpointerup={(e) => releaseButton(PSButton.L2, e, true)}
-        onpointercancel={(e) => releaseButton(PSButton.L2, e, true)}
+        onpointerdown={(e) => handleTriggerDown('left', e)}
+        onpointermove={(e) => handleTriggerMove('left', e)}
+        onpointerup={(e) => handleTriggerUp('left', e)}
+        onpointercancel={(e) => handleTriggerUp('left', e)}
       >
-        L2
-      </button>
+        <div
+          class="pointer-events-none absolute inset-x-0 bottom-0 bg-cyan-500/40"
+          style="height: {(l2Value / 255) * 100}%;"
+        ></div>
+        <span class="pointer-events-none absolute inset-x-0 top-1.5 text-center">L2</span>
+        <span class="pointer-events-none absolute inset-x-0 bottom-1 text-center text-[9px] font-mono text-cyan-200">
+          {l2Value > 0 ? `${Math.round((l2Value / 255) * 100)}%` : 'SLIDE'}
+        </span>
+      </div>
       <button
         type="button"
         class="h-9 w-12 rounded-xl border text-xs font-bold backdrop-blur-sm transition {isMaskActive(
@@ -217,8 +289,13 @@
       </button>
     </div>
 
-    <!-- Share & Options -->
-    <div class="pointer-events-auto flex items-center gap-3">
+    <!-- Share & Options: below the HUD, which owns the very top centre. -->
+    <div
+      class="pointer-events-auto flex items-center gap-3"
+      style="transform: scale({touchPadPrefs.scale}); transform-origin: center top; margin-top: {hudVisible
+        ? '48px'
+        : '0'};"
+    >
       <button
         type="button"
         class="h-8 rounded-full border px-3 text-[10px] font-semibold tracking-wider uppercase backdrop-blur-sm transition {isMaskActive(
@@ -247,8 +324,11 @@
       </button>
     </div>
 
-    <!-- R1 / R2 -->
-    <div class="pointer-events-auto flex items-center gap-2">
+    <!-- R1 / R2 (analog) -->
+    <div
+      class="pointer-events-auto flex items-center gap-2"
+      style="transform: scale({touchPadPrefs.scale}); transform-origin: right top;"
+    >
       <button
         type="button"
         class="h-9 w-12 rounded-xl border text-xs font-bold backdrop-blur-sm transition {isMaskActive(
@@ -262,59 +342,70 @@
       >
         R1
       </button>
-      <button
-        type="button"
-        class="h-10 w-14 rounded-xl border text-xs font-bold backdrop-blur-sm transition {isMaskActive(
-          PSButton.R2
-        )
-          ? 'border-cyan-400 bg-cyan-500/35 text-white'
+      <div
+        role="slider"
+        aria-label="R2 Analog Trigger"
+        tabindex="-1"
+        aria-valuemin={0}
+        aria-valuemax={255}
+        aria-valuenow={r2Value}
+        class="relative h-24 w-14 touch-none select-none overflow-hidden rounded-xl border text-xs font-bold backdrop-blur-sm transition {r2Value >
+        0
+          ? 'border-cyan-400 bg-slate-900/70 text-white'
           : 'border-white/15 bg-slate-900/55 text-slate-200'}"
-        onpointerdown={(e) => pressButton(PSButton.R2, e, true)}
-        onpointerup={(e) => releaseButton(PSButton.R2, e, true)}
-        onpointercancel={(e) => releaseButton(PSButton.R2, e, true)}
+        onpointerdown={(e) => handleTriggerDown('right', e)}
+        onpointermove={(e) => handleTriggerMove('right', e)}
+        onpointerup={(e) => handleTriggerUp('right', e)}
+        onpointercancel={(e) => handleTriggerUp('right', e)}
       >
-        R2
-      </button>
+        <div
+          class="pointer-events-none absolute inset-x-0 bottom-0 bg-cyan-500/40"
+          style="height: {(r2Value / 255) * 100}%;"
+        ></div>
+        <span class="pointer-events-none absolute inset-x-0 top-1.5 text-center">R2</span>
+        <span class="pointer-events-none absolute inset-x-0 bottom-1 text-center text-[9px] font-mono text-cyan-200">
+          {r2Value > 0 ? `${Math.round((r2Value / 255) * 100)}%` : 'SLIDE'}
+        </span>
+      </div>
     </div>
   </div>
 
-  <!-- Bottom Row: D-Pad + Left Stick | Right Stick + Face Buttons -->
+  <!-- Bottom Row: Glide D-Pad + Floating Left Stick | Floating Right Stick + Face Buttons -->
   <div class="flex items-end justify-between gap-2 pb-1">
     <!-- Left Cluster -->
-    <div class="flex items-end gap-3 sm:gap-5">
-      <!-- D-Pad -->
-      <div class="pointer-events-auto grid grid-cols-3 grid-rows-3 gap-1 w-28 h-28 sm:w-32 sm:h-32">
+    <div
+      class="flex items-end gap-3 sm:gap-5"
+      style="transform: scale({touchPadPrefs.scale}); transform-origin: left bottom;"
+    >
+      <!-- D-Pad: one glide surface; diagonals come from holding two directions. -->
+      <div
+        role="application"
+        aria-label="D-Pad"
+        class="pointer-events-auto grid h-28 w-28 touch-none select-none grid-cols-3 grid-rows-3 gap-1 sm:h-32 sm:w-32"
+        onpointerdown={handleDpadDown}
+        onpointermove={handleDpadMove}
+        onpointerup={handleDpadUp}
+        onpointercancel={handleDpadUp}
+      >
         <div></div>
-        <button
-          type="button"
-          aria-label="D-Pad Up"
-          class="flex items-center justify-center rounded-lg border text-xs font-bold backdrop-blur-sm {isMaskActive(
-            PSButton.DpadUp
-          )
+        <div
+          class="pointer-events-none flex items-center justify-center rounded-lg border text-xs font-bold backdrop-blur-sm {dpadPressed &
+          PSButton.DpadUp
             ? 'border-cyan-400 bg-cyan-500/35 text-white'
             : 'border-white/15 bg-slate-900/55 text-slate-200'}"
-          onpointerdown={(e) => pressButton(PSButton.DpadUp, e)}
-          onpointerup={(e) => releaseButton(PSButton.DpadUp, e)}
-          onpointercancel={(e) => releaseButton(PSButton.DpadUp, e)}
         >
           ▲
-        </button>
+        </div>
         <div></div>
 
-        <button
-          type="button"
-          aria-label="D-Pad Left"
-          class="flex items-center justify-center rounded-lg border text-xs font-bold backdrop-blur-sm {isMaskActive(
-            PSButton.DpadLeft
-          )
+        <div
+          class="pointer-events-none flex items-center justify-center rounded-lg border text-xs font-bold backdrop-blur-sm {dpadPressed &
+          PSButton.DpadLeft
             ? 'border-cyan-400 bg-cyan-500/35 text-white'
             : 'border-white/15 bg-slate-900/55 text-slate-200'}"
-          onpointerdown={(e) => pressButton(PSButton.DpadLeft, e)}
-          onpointerup={(e) => releaseButton(PSButton.DpadLeft, e)}
-          onpointercancel={(e) => releaseButton(PSButton.DpadLeft, e)}
         >
           ◀
-        </button>
+        </div>
         <button
           type="button"
           aria-label="L3 Stick Click"
@@ -329,92 +420,103 @@
         >
           L3
         </button>
-        <button
-          type="button"
-          aria-label="D-Pad Right"
-          class="flex items-center justify-center rounded-lg border text-xs font-bold backdrop-blur-sm {isMaskActive(
-            PSButton.DpadRight
-          )
+        <div
+          class="pointer-events-none flex items-center justify-center rounded-lg border text-xs font-bold backdrop-blur-sm {dpadPressed &
+          PSButton.DpadRight
             ? 'border-cyan-400 bg-cyan-500/35 text-white'
             : 'border-white/15 bg-slate-900/55 text-slate-200'}"
-          onpointerdown={(e) => pressButton(PSButton.DpadRight, e)}
-          onpointerup={(e) => releaseButton(PSButton.DpadRight, e)}
-          onpointercancel={(e) => releaseButton(PSButton.DpadRight, e)}
         >
           ▶
-        </button>
+        </div>
 
         <div></div>
-        <button
-          type="button"
-          aria-label="D-Pad Down"
-          class="flex items-center justify-center rounded-lg border text-xs font-bold backdrop-blur-sm {isMaskActive(
-            PSButton.DpadDown
-          )
+        <div
+          class="pointer-events-none flex items-center justify-center rounded-lg border text-xs font-bold backdrop-blur-sm {dpadPressed &
+          PSButton.DpadDown
             ? 'border-cyan-400 bg-cyan-500/35 text-white'
             : 'border-white/15 bg-slate-900/55 text-slate-200'}"
-          onpointerdown={(e) => pressButton(PSButton.DpadDown, e)}
-          onpointerup={(e) => releaseButton(PSButton.DpadDown, e)}
-          onpointercancel={(e) => releaseButton(PSButton.DpadDown, e)}
         >
           ▼
-        </button>
+        </div>
         <div></div>
       </div>
 
-      <!-- Left Analog Stick -->
+      <!-- Left Analog Stick (floating: the base appears under the thumb) -->
       <div
         role="slider"
         aria-label="Left Analog Stick"
+        tabindex="-1"
         aria-valuemin={-1}
         aria-valuemax={1}
         aria-valuenow={Math.round(leftStick.normX * 100) / 100}
-        tabindex="-1"
-        class="pointer-events-auto relative flex h-28 w-28 items-center justify-center rounded-full border border-white/20 bg-slate-950/45 backdrop-blur-sm sm:h-32 sm:w-32"
+        class="pointer-events-auto relative h-28 w-28 touch-none select-none rounded-full border border-white/20 bg-slate-950/45 backdrop-blur-sm sm:h-32 sm:w-32"
         onpointerdown={(e) => handleStickDown('left', e)}
         onpointermove={(e) => handleStickMove('left', e)}
         onpointerup={(e) => handleStickUp('left', e)}
         onpointercancel={(e) => handleStickUp('left', e)}
       >
-        <div
-          class="flex h-12 w-12 items-center justify-center rounded-full border-2 text-[10px] font-bold transition-colors {leftStick.active
-            ? 'border-cyan-300 bg-cyan-500/40 text-white shadow-[0_0_16px_rgba(34,211,238,0.65)]'
-            : 'border-white/30 bg-slate-800/75 text-slate-300'}"
-          style="transform: translate({leftStick.dx}px, {leftStick.dy}px);"
-        >
-          L
-        </div>
+        {#if leftStick.active}
+          <div
+            class="pointer-events-none absolute h-24 w-24 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-cyan-300/70 bg-cyan-500/10"
+            style="left: {leftStick.baseX}px; top: {leftStick.baseY}px;"
+          ></div>
+          <div
+            class="pointer-events-none absolute flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-cyan-300 bg-cyan-500/40 text-[10px] font-bold text-white shadow-[0_0_16px_rgba(34,211,238,0.65)]"
+            style="left: {leftStick.baseX + leftStick.dx}px; top: {leftStick.baseY + leftStick.dy}px;"
+          >
+            L
+          </div>
+        {:else}
+          <div
+            class="absolute left-1/2 top-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white/30 bg-slate-800/75 text-[10px] font-bold text-slate-300"
+          >
+            L
+          </div>
+        {/if}
       </div>
     </div>
 
     <!-- Right Cluster -->
-    <div class="flex items-end gap-3 sm:gap-5">
-      <!-- Right Analog Stick -->
+    <div
+      class="flex items-end gap-3 sm:gap-5"
+      style="transform: scale({touchPadPrefs.scale}); transform-origin: right bottom;"
+    >
+      <!-- Right Analog Stick (floating) -->
       <div
         role="slider"
         aria-label="Right Analog Stick"
+        tabindex="-1"
         aria-valuemin={-1}
         aria-valuemax={1}
         aria-valuenow={Math.round(rightStick.normX * 100) / 100}
-        tabindex="-1"
-        class="pointer-events-auto relative flex h-28 w-28 items-center justify-center rounded-full border border-white/20 bg-slate-950/45 backdrop-blur-sm sm:h-32 sm:w-32"
+        class="pointer-events-auto relative h-28 w-28 touch-none select-none rounded-full border border-white/20 bg-slate-950/45 backdrop-blur-sm sm:h-32 sm:w-32"
         onpointerdown={(e) => handleStickDown('right', e)}
         onpointermove={(e) => handleStickMove('right', e)}
         onpointerup={(e) => handleStickUp('right', e)}
         onpointercancel={(e) => handleStickUp('right', e)}
       >
-        <div
-          class="flex h-12 w-12 items-center justify-center rounded-full border-2 text-[10px] font-bold transition-colors {rightStick.active
-            ? 'border-cyan-300 bg-cyan-500/40 text-white shadow-[0_0_16px_rgba(34,211,238,0.65)]'
-            : 'border-white/30 bg-slate-800/75 text-slate-300'}"
-          style="transform: translate({rightStick.dx}px, {rightStick.dy}px);"
-        >
-          R
-        </div>
+        {#if rightStick.active}
+          <div
+            class="pointer-events-none absolute h-24 w-24 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-cyan-300/70 bg-cyan-500/10"
+            style="left: {rightStick.baseX}px; top: {rightStick.baseY}px;"
+          ></div>
+          <div
+            class="pointer-events-none absolute flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-cyan-300 bg-cyan-500/40 text-[10px] font-bold text-white shadow-[0_0_16px_rgba(34,211,238,0.65)]"
+            style="left: {rightStick.baseX + rightStick.dx}px; top: {rightStick.baseY + rightStick.dy}px;"
+          >
+            R
+          </div>
+        {:else}
+          <div
+            class="absolute left-1/2 top-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white/30 bg-slate-800/75 text-[10px] font-bold text-slate-300"
+          >
+            R
+          </div>
+        {/if}
       </div>
 
       <!-- PlayStation Face Buttons -->
-      <div class="pointer-events-auto grid grid-cols-3 grid-rows-3 gap-1 w-28 h-28 sm:w-32 sm:h-32">
+      <div class="pointer-events-auto grid h-28 w-28 grid-cols-3 grid-rows-3 gap-1 sm:h-32 sm:w-32">
         <div></div>
         <button
           type="button"

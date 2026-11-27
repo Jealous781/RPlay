@@ -5,6 +5,12 @@
   import type { ConnectedGamepadInfo } from '../input/gamepad';
   import type { InputManager } from '../input/manager';
   import { createDefaultProfile } from '../input/profiles';
+  import {
+    TOUCH_PAD_OPACITY,
+    TOUCH_PAD_SCALE,
+    setTouchPadPrefs,
+    touchPadPrefs,
+  } from '../input/touch/padPrefs.svelte';
 
   interface ActiveControllerInfo {
     id: string;
@@ -682,6 +688,48 @@
             {#if vibrationStatus}
               <p class="text-[11px] text-cyan-300">{vibrationStatus}</p>
             {/if}
+          </div>
+
+          <!-- On-Screen Pad Size & Opacity -->
+          <div class="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
+            <div>
+              <div class="text-xs font-semibold text-white">On-Screen Pad</div>
+              <div class="text-[11px] text-slate-400">
+                Size and opacity of the full touchpad controller (toggle PAD in the stream).
+              </div>
+            </div>
+
+            <label class="flex flex-col gap-1 text-[11px]">
+              <div class="flex justify-between text-slate-300">
+                <span>Control Size</span>
+                <span class="font-mono text-cyan-300">{Math.round(touchPadPrefs.scale * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={TOUCH_PAD_SCALE.min}
+                max={TOUCH_PAD_SCALE.max}
+                step={TOUCH_PAD_SCALE.step}
+                value={touchPadPrefs.scale}
+                oninput={(e) => setTouchPadPrefs({ scale: Number(e.currentTarget.value) })}
+                class="accent-cyan-400"
+              />
+            </label>
+
+            <label class="flex flex-col gap-1 text-[11px]">
+              <div class="flex justify-between text-slate-300">
+                <span>Opacity</span>
+                <span class="font-mono text-cyan-300">{Math.round(touchPadPrefs.opacity * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={TOUCH_PAD_OPACITY.min}
+                max={TOUCH_PAD_OPACITY.max}
+                step={TOUCH_PAD_OPACITY.step}
+                value={touchPadPrefs.opacity}
+                oninput={(e) => setTouchPadPrefs({ opacity: Number(e.currentTarget.value) })}
+                class="accent-cyan-400"
+              />
+            </label>
           </div>
         </div>
       </div>

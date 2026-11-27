@@ -299,7 +299,7 @@
 
       <button
         type="button"
-        class="flex h-10 w-full flex-col items-center justify-center rounded-xl border text-[9px] font-semibold tracking-wide transition active:scale-95 {pressedButtons &
+        class="flex h-11 w-full flex-col items-center justify-center rounded-xl border text-[9px] font-semibold tracking-wide transition active:scale-95 {pressedButtons &
         PSButton.Share
           ? 'border-cyan-400 bg-cyan-500/30 text-cyan-200'
           : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/25 hover:bg-white/10'}"
@@ -320,7 +320,7 @@
           bumpActivity();
           onToggleScreenTouchpad();
         }}
-        class="flex h-9 w-full flex-col items-center justify-center rounded-xl border text-[9px] font-semibold transition active:scale-95 {screenTouchpad &&
+        class="flex h-11 w-full flex-col items-center justify-center rounded-xl border text-[9px] font-semibold transition active:scale-95 {screenTouchpad &&
         !showVirtualPad
           ? 'border-cyan-400/70 bg-cyan-500/25 text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.25)]'
           : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'}"
@@ -339,7 +339,7 @@
           bumpActivity();
           onToggleVirtualPad();
         }}
-        class="flex h-9 w-full flex-col items-center justify-center rounded-xl border text-[9px] font-semibold transition active:scale-95 {showVirtualPad
+        class="flex h-11 w-full flex-col items-center justify-center rounded-xl border text-[9px] font-semibold transition active:scale-95 {showVirtualPad
           ? 'border-cyan-400/70 bg-cyan-500/25 text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.25)]'
           : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'}"
         title="Toggle On-Screen DualSense Controls"
@@ -357,7 +357,7 @@
           bumpActivity();
           onOpenControllerModal();
         }}
-        class="flex h-9 w-full flex-col items-center justify-center rounded-xl border border-white/10 bg-white/5 text-[9px] font-semibold text-slate-300 transition hover:border-white/25 hover:bg-white/10 active:scale-95"
+        class="flex h-11 w-full flex-col items-center justify-center rounded-xl border border-white/10 bg-white/5 text-[9px] font-semibold text-slate-300 transition hover:border-white/25 hover:bg-white/10 active:scale-95"
         title="Controller Mapping & Settings"
       >
         <svg class="h-3.5 w-3.5 mb-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -395,7 +395,7 @@
           bumpActivity();
           onToggleHud();
         }}
-        class="flex h-8 items-center justify-center rounded-lg border text-[10px] font-semibold transition active:scale-95 {showHud
+        class="flex h-10 items-center justify-center rounded-lg border text-[10px] font-semibold transition active:scale-95 {showHud
           ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
           : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'}"
         title="Toggle Telemetry HUD"
@@ -409,7 +409,7 @@
           bumpActivity();
           onToggleFitMode();
         }}
-        class="flex h-8 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[10px] font-semibold text-slate-300 transition hover:bg-white/10 active:scale-95"
+        class="flex h-10 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[10px] font-semibold text-slate-300 transition hover:bg-white/10 active:scale-95"
         title="Toggle Aspect Ratio Fit 16:9 / Fill"
       >
         {fitMode === 'fit' ? '16:9' : 'FILL'}
@@ -451,7 +451,7 @@
       <button
         type="button"
         onclick={handleMicPress}
-        class="flex h-8 w-full items-center justify-center gap-1 rounded-lg border text-[10px] font-semibold transition active:scale-95 {micMuted
+        class="flex h-10 w-full items-center justify-center gap-1 rounded-lg border text-[10px] font-semibold transition active:scale-95 {micMuted
           ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
           : 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'}"
         title="Toggle Microphone Passthrough"
@@ -466,7 +466,7 @@
             bumpActivity();
             onDisconnect();
           }}
-          class="flex h-8 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[9px] font-semibold text-slate-200 transition hover:border-rose-400/40 hover:bg-rose-500/20 hover:text-rose-200 active:scale-95"
+          class="flex h-10 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[9px] font-semibold text-slate-200 transition hover:border-rose-400/40 hover:bg-rose-500/20 hover:text-rose-200 active:scale-95"
           title="Disconnect Session"
         >
           EXIT
@@ -475,7 +475,7 @@
         <button
           type="button"
           onclick={handleSleepPress}
-          class="flex h-8 items-center justify-center rounded-lg border text-[9px] font-semibold transition active:scale-95 {sleepConfirm
+          class="flex h-10 items-center justify-center rounded-lg border text-[9px] font-semibold transition active:scale-95 {sleepConfirm
             ? 'border-rose-400 bg-rose-500/30 text-rose-100 animate-pulse'
             : 'border-white/10 bg-white/5 text-slate-300 hover:border-amber-400/40 hover:bg-amber-500/20 hover:text-amber-200'}"
           title="Put Console to Sleep"

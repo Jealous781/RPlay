@@ -45,6 +45,10 @@
 
   const TOUCHPAD_STORAGE_KEY = 'rplay_screen_touchpad_v1';
   const MOTION_STORAGE_KEY = 'rplay_device_motion_v1';
+  const VIRTUAL_PAD_STORAGE_KEY = 'rplay_virtual_pad_v1';
+  const ROTATE_HINT_STORAGE_KEY = 'rplay_rotate_hint_v1';
+
+  const touchDevice = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
 
   // Phone gyro only makes sense on a handheld with sensors.
   const motionAvailable =
@@ -71,6 +75,14 @@
     }
   }
 
+  function loadInitialVirtualPad(): boolean {
+    try {
+      return localStorage.getItem(VIRTUAL_PAD_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
   let videoEl = $state<HTMLVideoElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let mediaUnlocked = $state(false);
@@ -78,7 +90,7 @@
   let statusMessage = $state<string | null>(null);
   let graceSecondsRemaining = $state(20);
   let showHud = $state(true);
-  let showVirtualPad = $state(false);
+  let showVirtualPad = $state(loadInitialVirtualPad());
   let uiVisible = $state(true);
   let screenTouchpad = $state(loadInitialScreenTouchpad());
   let touchpadHintKey = $state(0);
@@ -101,6 +113,8 @@
   let motionWanted = $state(loadMotionPreference());
   let motionActive = $state(false);
   let isFullscreen = $state(false);
+  let portrait = $state(false);
+  let rotateHintDismissed = $state(false);
 
   // Console → server statistics relayed over the control channel.
   let consoleStats = $state<ConsoleStreamStats | null>(null);
@@ -356,12 +370,47 @@
     };
   });
 
+  // The stream layout is landscape-first; nudge portrait phones to rotate.
+  $effect(() => {
+    if (typeof window === 'undefined' || !touchDevice) return;
+    const media = window.matchMedia('(orientation: portrait)');
+    const sync = (): void => {
+      portrait = media.matches;
+    };
+    sync();
+    try {
+      rotateHintDismissed = localStorage.getItem(ROTATE_HINT_STORAGE_KEY) === '1';
+    } catch {
+      // Ignore storage restrictions
+    }
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  });
+
+  function dismissRotateHint(): void {
+    rotateHintDismissed = true;
+    try {
+      localStorage.setItem(ROTATE_HINT_STORAGE_KEY, '1');
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+
   function handleToggleScreenTouchpad(): void {
     const next = !screenTouchpad;
     screenTouchpad = next;
     if (next) {
       showVirtualPad = false;
       touchpadHintKey += 1;
+    }
+  }
+
+  function setVirtualPad(next: boolean): void {
+    showVirtualPad = next;
+    try {
+      localStorage.setItem(VIRTUAL_PAD_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // Ignore storage restrictions
     }
   }
 
@@ -503,7 +552,11 @@
         <div>
           <h2 class="text-lg font-bold text-white">{consoleRecord.name}</h2>
           <p class="mt-1 text-xs text-slate-400">
-            {settings.resolution} · {settings.fps} FPS · Tap below to enable unmuted audio &amp; keep screen awake.
+            {settings.resolution} · {settings.fps} FPS{settings.codec === 'h265'
+              ? settings.hdr
+                ? ' · HEVC HDR10'
+                : ' · HEVC'
+              : ''} · Tap below to enable unmuted audio &amp; keep screen awake.
           </p>
           {#if streamState === 'waking'}
             <p class="mt-2 text-xs font-semibold text-amber-300" role="status">
@@ -563,6 +616,23 @@
     <div class="pointer-events-none fixed inset-x-0 top-14 z-30 flex justify-center px-4 safe-pt">
       <div class="rounded-full border border-rose-400/40 bg-rose-950/90 px-4 py-1.5 text-xs font-semibold text-rose-100 shadow-lg backdrop-blur-md">
         Mic: {micError}
+      </div>
+    </div>
+  {/if}
+
+  <!-- Landscape-first: nudge portrait phones to rotate -->
+  {#if mediaUnlocked && portrait && !rotateHintDismissed}
+    <div class="pointer-events-none fixed inset-x-0 top-14 z-30 flex justify-center px-4 safe-pt">
+      <div class="pointer-events-auto flex items-center gap-3 rounded-full border border-cyan-400/40 bg-slate-950/85 px-3.5 py-1.5 text-xs font-semibold text-cyan-100 shadow-lg backdrop-blur-md">
+        <span>Rotate your device for full-width controls</span>
+        <button
+          type="button"
+          onclick={dismissRotateHint}
+          aria-label="Dismiss rotate hint"
+          class="rounded px-1 text-slate-300 hover:text-white"
+        >
+          ✕
+        </button>
       </div>
     </div>
   {/if}
@@ -741,6 +811,15 @@
         </span>
         <span class="text-slate-500">|</span>
         <span class="font-mono">{stats.resolution || settings.resolution}</span>
+        {#if settings.codec === 'h265'}
+          <span
+            class="rounded px-1.5 py-0.5 text-[10px] font-semibold {settings.hdr
+              ? 'bg-amber-500/20 text-amber-200'
+              : 'bg-cyan-500/20 text-cyan-200'}"
+          >
+            {settings.hdr ? 'HDR10' : 'HEVC'}
+          </span>
+        {/if}
         <span class="font-mono text-cyan-300">{Math.round(stats.fps)} fps</span>
         <span class="font-mono">{Math.round(stats.rttMs)} ms RTT</span>
         <span class="font-mono hidden sm:inline">{stats.jitterMs.toFixed(1)} ms jitter</span>
@@ -774,7 +853,7 @@
         <button
           type="button"
           onclick={() => activeSession?.requestKeyframe()}
-          class="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-white/20"
+          class="min-h-9 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-white/20"
           title="Request Video Keyframe"
         >
           IDR
@@ -784,7 +863,7 @@
             type="button"
             aria-pressed={motionActive}
             onclick={handleToggleMotion}
-            class="rounded px-1.5 py-0.5 text-[10px] font-semibold {motionActive
+            class="min-h-9 rounded px-2.5 py-1 text-[11px] font-semibold {motionActive
               ? 'bg-cyan-500/30 text-cyan-200'
               : 'bg-white/10 text-slate-200 hover:bg-white/20'}"
             title="Use this device's motion sensors as the controller gyro (experimental)"
@@ -797,7 +876,7 @@
             type="button"
             aria-pressed={isFullscreen}
             onclick={handleToggleFullscreen}
-            class="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-white/20"
+            class="min-h-9 rounded bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-white/20"
             title={isFullscreen ? 'Leave fullscreen' : 'Enter fullscreen'}
           >
             {isFullscreen ? 'EXIT FULL' : 'FULL'}
@@ -809,12 +888,12 @@
 
   <!-- Full-Screen Mobile Virtual Touchpad (1920x943 multi-touch + tap click) -->
   {#if mediaUnlocked && screenTouchpad && !showVirtualPad && !sessionBlocked}
-    <ScreenTouchpad {inputManager} hintTrigger={touchpadHintKey} />
+    <ScreenTouchpad {inputManager} hintTrigger={touchpadHintKey} {uiVisible} />
   {/if}
 
   <!-- Toggleable Full Virtual DualSense -->
   {#if showVirtualPad}
-    <VirtualDualSense {inputManager} />
+    <VirtualDualSense {inputManager} hudVisible={showHud} />
   {/if}
 
   <!-- Backbone Landscape Pillarbox Side Rails -->
@@ -827,7 +906,7 @@
     {fitMode}
     {micMuted}
     onToggleVirtualPad={() => {
-      showVirtualPad = !showVirtualPad;
+      setVirtualPad(!showVirtualPad);
       if (showVirtualPad) {
         clearUiHideTimer();
         uiVisible = true;

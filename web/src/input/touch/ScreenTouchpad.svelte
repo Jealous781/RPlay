@@ -6,13 +6,17 @@
     TouchpadSurfaceController,
     type ActiveTouchVisual,
   } from '../touchpad';
+  import { tapFeedback } from './feedback';
 
   interface Props {
     inputManager: InputManager;
     hintTrigger?: number;
+    // While the stream UI is hidden, the first tap only brings it back instead
+    // of also registering a touchpad click on the console.
+    uiVisible?: boolean;
   }
 
-  let { inputManager, hintTrigger = 0 }: Props = $props();
+  let { inputManager, hintTrigger = 0, uiVisible = true }: Props = $props();
 
   interface ClickRipple {
     id: number;
@@ -42,6 +46,7 @@
       activeTouches = visuals;
     },
     onClickFeedback: (ripple) => {
+      tapFeedback();
       const id = ++rippleSeq;
       ripples = [...ripples, { id, pctX: ripple.pctX, pctY: ripple.pctY, held: ripple.held }];
       const timer = setTimeout(() => {
@@ -90,7 +95,7 @@
 
   function handlePointerDown(e: PointerEvent): void {
     e.preventDefault();
-    if (!surfaceEl) return;
+    if (!uiVisible || !surfaceEl) return;
     if (controller.pointerDown(e.pointerId, e.clientX, e.clientY, currentRect())) {
       try {
         surfaceEl.setPointerCapture(e.pointerId);
