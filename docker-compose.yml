@@ -1,0 +1,37 @@
+services:
+  rplay:
+    build: .
+    container_name: rplay
+    # Host networking is required for PlayStation LAN broadcast discovery (UDP 987 / 9302)
+    # and direct Remote Play / WebRTC media transport.
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./data:/data
+      # Read-only Tailscale local socket for Serve identity verification and tailnet status.
+      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock:ro
+    environment:
+      # HTTP/WebSocket listen address (keep bound to localhost when using Tailscale Serve).
+      RPLAY_LISTEN: "127.0.0.1:8080"
+      # Persistent config directory inside container (/data/consoles.json, /data/profiles.json).
+      RPLAY_DATA_DIR: "/data"
+      # Optional comma-separated Tailscale user logins allowed to access RPlay (empty = allow tailnet).
+      # RPLAY_ALLOWED_USERS: "user@example.com"
+      # Optional explicit Tailscale 100.x IP to advertise in WebRTC ICE candidates.
+      # RPLAY_TAILSCALE_IP: "100.x.y.z"
+      # Optional fixed WebRTC ICE UDP/TCP mux ports.
+      # RPLAY_UDP_PORT: "41642"
+      # RPLAY_TCP_PORT: "41643"
+      # Optional built-in embedded tsnet mode (runs RPlay as its own Tailscale node on :443).
+      # RPLAY_TSNET: "false"
+      # RPLAY_TSNET_HOSTNAME: "rplay"
+      # TS_AUTHKEY: "tskey-auth-..."
+      # RPLAY_TSNET_EPHEMERAL: "false"
+      # RPLAY_TSNET_CONTROL_URL: ""
+      # Force mock Remote Play engine ("true" or "false").
+      # RPLAY_MOCK: "false"
+    command:
+      - "--listen"
+      - "${RPLAY_LISTEN:-127.0.0.1:8080}"
+      - "--data-dir"
+      - "${RPLAY_DATA_DIR:-/data}"

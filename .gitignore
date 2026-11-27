@@ -1,0 +1,27 @@
+# Binaries & build artifacts
+/bin/
+/build/
+# Anchored to the repo root: a bare "rplay" would also ignore cmd/rplay/.
+/rplay
+/rplay-mock
+*.exe
+*.out
+*.a
+
+# Runtime data & secrets
+/data/
+.env
+.env.*
+
+# Node / Svelte / Vite
+web/node_modules/
+# web/dist/.gitkeep keeps `//go:embed all:dist` compiling on a fresh clone.
+# Vite empties dist/ on every build and restores it from web/public/.gitkeep.
+web/dist/*
+!web/dist/.gitkeep
+web/.svelte-kit/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+*.swp

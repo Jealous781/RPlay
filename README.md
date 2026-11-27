@@ -1,0 +1,214 @@
+# RPlay
+
+**Self-hosted, Tailscale Serve–native PlayStation 4 & PlayStation 5 Remote Play server and Progressive Web App (PWA).**
+
+RPlay bridges your local PS4/PS5 directly to any modern browser over a **zero-transcode WebRTC pipeline** (`libchiaki` → Pion WebRTC v4), exposing a clean HTTPS PWA over **Tailscale Serve** (`https://<host>.<tailnet>.ts.net`) with first-class support for **iOS Safari PWA + Backbone One**, **MFi**, **XInput**, **DInput** (`SDL_GameControllerDB`), **Nintendo**, and **Sony DualShock 4 / DualSense** (including Desktop Chromium **WebHID**).
+
+> **License:** GNU Affero General Public License v3.0 with OpenSSL linking exception ([LICENSE](LICENSE)).
+
+---
+
+## Features
+
+- **Zero-Transcode Media Pipeline:** Streams native PS4/PS5 H.264 NAL units and raw 48 kHz stereo Opus packets (`ChiakiAudioSink`) directly into WebRTC RTP with minimal CPU overhead and sub-frame bridge latency, plus optional PS5 **HEVC (`H.265`) / 10-bit HDR10** via chunked binary `"video"` DataChannel → WebCodecs `VideoDecoder`, **Browser Mic Passthrough** (`"mic"` DataChannel → `ChiakiOpusEncoder`), and **Vibration / PS5 Audio-Haptics** (`haptics_sink` → WebHID / Gamepad rumble).
+- **iOS Safari & Hardware Decoder Hardened:** Automatically caches H.264 SPS/PPS parameter sets and prepends them before IDR keyframes (`H264Processor`), implements synchronous gesture-bound `AudioContext` / `<video playsinline>` unlock, and activates Screen Wake Lock.
+- **Tailscale Serve & Embedded `tsnet` Native:**
+  - **Host `tailscale serve` (default):** Auto-detects the host's `100.x.x.x` Tailscale IP via `/var/run/tailscale/tailscaled.sock` (`GET /localapi/v0/status`) or `100.64.0.0/10` network interfaces, and trusts `Tailscale-User-*` Serve headers strictly from loopback (`127.0.0.1` / `::1`).
+  - **Embedded `--tsnet` mode:** Boots a dedicated Tailscale node directly inside RPlay (`https://rplay.<tailnet>.ts.net`), terminates automatic Let's Encrypt HTTPS on `:443`, binds WebRTC ICE directly over `tsnet.ListenPacket` / `tsnet.Listen`, and resolves peer identities cryptographically via `LocalClient.WhoIs` — zero host `tailscaled` daemon required.
+  - Advertises the Tailscale IP in Pion `NAT1To1IPs` over single multiplexed ports (`41642/udp`, `41643/tcp`) so WebRTC media flows directly across WireGuard without public STUN/TURN servers, with optional `RPLAY_ALLOWED_USERS` allowlist enforcement.
+- **20-Second Disconnect Grace Window:** Survives iOS PWA backgrounding and Wi-Fi ↔ 5G transitions by zeroing controller inputs immediately while keeping the PlayStation session alive for automatic WebSocket reconnect and ICE restart.
+- **Universal Controller Engine:**
+  - **Backbone One & MFi (Day-1 iOS PWA Target):** Built-in chord preset (`Medium Home` `0.2–0.85s` → PS Button, `Long Home` `>= 0.85s` → Hold PS Button, `Medium Capture` `0.2–0.85s` → Touchpad Click, `Long Capture` `>= 0.85s` → Share/Create, `Options + Capture` → PS Home fallback, short taps `< 0.2s` ignored), a toggleable **Full-Screen Virtual Touchpad** (`TOUCH`, default ON on touchscreens), and auto-dimming 16:9 side-margin touch rails (`PillarboxControls`).
+  - **Nintendo (Switch Pro / Joy-Con):** Automatic VID `0x057e` detection and positional vs. labeled face-button swap toggle.
+  - **DInput & Generic Pads:** Built-in `SDL_GameControllerDB` parser, VID/PID matching (Chromium & Firefox ID formats), radial deadzones, response curves (`linear`, `precise`, `aggressive`), and an interactive browser remapper.
+  - **Sony DualSense / DS4 & Switch Pro WebHID:** Opt-in Desktop Chromium WebHID drivers for native 2-point touchpad, 6-axis IMU, PS/MicMute capture, rumble, DualSense lightbar, and adaptive trigger reports.
+  - **Controller-Free Touch Fallback:** Toggleable full on-screen `VirtualDualSense` overlay.
+- **Mock Console Mode (`--mock`):** Built-in deterministic mock PS5 emitting a 30 fps H.264 bitstream, silent 20 ms Opus frames, and `L2+R2` rumble feedback for testing without a physical console.
+
+---
+
+## Architecture
+
+```text
+┌──────────────────┐   LAN (UDP 9295-9297, 987/9302)   ┌─────────────────────────────────────┐
+│  Local PS4 / PS5 │ ◄───────────────────────────────► │         RPlay Server (Host)         │
+│  H.264 + Opus    │   Takion encrypted Remote Play    │                                     │
+└──────────────────┘                                   │  ┌───────────────────────────────┐  │
+                                                       │  │ libchiaki (chiaki-ng static)  │  │
+                                                       │  └──────────────┬────────────────┘  │
+                                                       │                 │ Raw NALs / Opus   │
+                                                       │                 ▼ (Zero Transcode)  │
+                                                       │  ┌───────────────────────────────┐  │
+                                                       │  │ Go + Pion WebRTC v4 + HTTP/WS │  │
+                                                       │  │ H264Processor · 20s Grace     │  │
+                                                       │  │ Embedded Svelte 5 PWA (`dist`)│  │
+                                                       │  └──────┬────────────────┬───────┘  │
+                                                       └─────────┼────────────────┼──────────┘
+                                       Tailscale Serve HTTPS     │                │ Direct Tailnet ICE
+                                       (*.ts.net -> 127.0.0.1)   │                │ UDP 41642 / TCP 41643
+                                                                 ▼                ▼
+                                                       ┌─────────────────────────────────────┐
+                                                       │     Browser / Installed PWA         │
+                                                       │  iOS Safari · Android · Desktop     │
+                                                       │                                     │
+                                                       │  • H.264 RTP or HEVC/HDR WebCodecs  │
+                                                       │  • "input" DC (42B unreliable)      │
+                                                       │  • "control" DC (JSON reliable)     │
+                                                       │  • "mic" / "video" DataChannels     │
+                                                       │  • Gamepad + SDL DB + WebHID + Touch│
+                                                       └─────────────────────────────────────┘
+```
+
+For full protocol details, byte layouts, and WebRTC signaling flows, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+---
+
+## Quickstart
+
+RPlay builds `libchiaki` from the `third_party/chiaki-ng` git submodule. Clone with `--recurse-submodules`, or run this once in an existing clone before building:
+
+```bash
+git submodule update --init --recursive
+```
+
+### Option 1: Docker Compose + Tailscale Serve (Recommended)
+
+Host networking (`network_mode: host`) is used so RPlay can run PlayStation LAN broadcast discovery (`UDP 987 / 9302`) and bind WebRTC ICE mux ports directly alongside Tailscale.
+
+```bash
+# 1. Build and start RPlay (binds 127.0.0.1:8080 by default, stores state in ./data)
+docker compose up -d --build
+
+# 2. Expose over HTTPS inside your tailnet via Tailscale Serve
+./deploy/tailscale-serve.sh http://127.0.0.1:8080
+```
+
+> **Optional allowlist:** Edit [docker-compose.yml](docker-compose.yml) to set `RPLAY_ALLOWED_USERS: "you@example.com"` so only your Tailscale identity can access the server.
+
+### Option 2: Embedded `tsnet` (Zero Host Tailscale CLI)
+
+Run RPlay as its own standalone Tailscale node with built-in HTTPS TLS (`:443`), WebRTC-over-`tsnet`, and `WhoIs` auth:
+
+```bash
+# Headless container enrollment with a Tailscale Auth Key (or omit TS_AUTHKEY to print an interactive auth URL)
+docker run -d --name rplay --restart unless-stopped \
+  --network host \
+  -v "$(pwd)/data:/data" \
+  -e RPLAY_TSNET=true \
+  -e RPLAY_TSNET_HOSTNAME=rplay \
+  -e TS_AUTHKEY="tskey-auth-..." \
+  rplay:dev
+```
+
+### Option 3: Native Linux + `systemd`
+
+Requires Go 1.27.4+, Node 22+, CMake, Ninja, GCC/build-essential, `pkg-config`, `protobuf-compiler`, `python3-protobuf`, `libssl-dev`, `libopus-dev`, `libjson-c-dev`, `libminiupnpc-dev`, `libevent-dev`, and `zlib1g-dev`.
+
+```bash
+# Build headless libchiaki.a, Svelte 5 PWA, and bin/rplay (-tags chiaki)
+make build
+
+# Install binary & systemd service
+sudo install -m 0755 bin/rplay /usr/local/bin/rplay
+sudo useradd --system --home-dir /var/lib/rplay --shell /usr/sbin/nologin rplay
+sudo install -m 0644 deploy/rplay.service /etc/systemd/system/rplay.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now rplay
+
+# Expose via Tailscale Serve
+./deploy/tailscale-serve.sh http://127.0.0.1:8080
+```
+
+### Option 4: Local Development & `--mock` Mode
+
+Test the full WebRTC pipeline, PWA UI, and controller mapping without a physical PS4/PS5:
+
+```bash
+# Build production image (or use `make build-mock` if Go is installed locally)
+docker build -t rplay:dev .
+docker run --rm -p 127.0.0.1:8080:8080 rplay:dev --mock --listen 0.0.0.0:8080 --data-dir /tmp/rplay
+
+# In another terminal, run Vite HMR dev server (proxies /api and /ws -> 127.0.0.1:8080)
+cd web && npm run dev
+```
+
+---
+
+## Pairing a PlayStation 4 / PlayStation 5
+
+1. On your PS4 or PS5, enable Remote Play:
+   - **PS5:** *Settings → System → Remote Play → Enable Remote Play*
+   - **PS4:** *Settings → Remote Play Connection Settings → Enable Remote Play*
+2. Click **Scan LAN** in RPlay (or **Pair Console** — it automatically scans your LAN, or lets you enter a console IP manually).
+3. Under **PlayStation Account**, click **Sign in with PlayStation** (works with 2FA and private profiles; paste the final `redirect` URL to auto-link) or **Lookup by PSN Username** for public PSN profiles. RPlay automatically exchanges and converts your 64-bit numeric PSN user ID to the required 8-byte Base64 Account ID, saves it in `<data-dir>/psn.json` (`0600`) for future pairings, and discards all OAuth tokens immediately.
+4. On your console, open **Link Device** (PS5) / **Add Device** (PS4), type the **8-digit PIN** into RPlay, and click **Pair Console**.
+
+Once paired, registration keys are saved atomically (`0600`) in `<data-dir>/consoles.json` so you can wake the console from Rest Mode and stream anytime without re-pairing.
+
+---
+
+## iOS Safari PWA + Backbone One Setup
+
+1. Open your Tailscale Serve URL (`https://<host>.<tailnet>.ts.net`) in **iOS Safari**.
+2. Tap **Share → Add to Home Screen** (installing as a standalone PWA unlocks edge-to-edge landscape fullscreen and prevents Safari address bar clutter).
+3. Snap your iPhone into your **Backbone One**, launch **RPlay** from the Home Screen, and tap **Play**.
+4. Tap the **Tap to Start / Unlock Audio** overlay once — this satisfies iOS WebKit's user-gesture requirement to unlock `AudioContext`, unmuted `<video playsinline>`, and Screen Wake Lock.
+
+### Default Backbone One Controls & Mobile Virtual Touchpad
+
+Because short presses of Backbone's Capture or orange Home button open the Backbone app on iOS and MFi controllers lack a physical touchpad:
+
+| Input / Gesture | PlayStation Action | Notes |
+| :--- | :--- | :--- |
+| **`Home` (medium press `0.2–0.85s`)** | **PS Button** | Pulses `PSButton.PS` (`100ms`) on release; `< 0.2s` taps ignored |
+| **`Home` (long hold `>= 0.85s`)** | **Hold PS Button** | Asserts `PSButton.PS` while held (PS5 Home / Quick Menu) |
+| **`Capture` (medium press `0.2–0.85s`)** | **Touchpad Click** | Pulses `PSButton.Touchpad` (`100ms`) on release; `< 0.2s` taps ignored |
+| **`Capture` (long hold `>= 0.85s`)** | **Share / Create** | Held until release |
+| **`Options` + `Capture`** | **PS Home (Fallback)** | Suppresses Options/Share while chord is held |
+| **Full-Screen Virtual Touchpad (`TOUCH`)** | **2-Finger `1920×943` Touchpad + Click** | Default ON on mobile touchscreens: 1/2-finger swipe, tap = positional click, double-tap & hold = held click |
+| **Left/Right Pillarbox Rails** | **PS**, **Create**, **TOUCH**, **PAD**, **1920×943 Touchpad**, **Mic Mute**, **HUD**, **Fit 16:9 / Fill**, **Sleep** | Disappear automatically during controller play (and after 4s idle); tap screen or move mouse to bring back |
+
+Chord mode can be toggled or customized per controller inside the **Controller Configuration** modal.
+
+---
+
+## Configuration (CLI Flags & Environment Variables)
+
+| CLI Flag | Environment Variable | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--listen` | `RPLAY_LISTEN` | `127.0.0.1:8080` | HTTP/WebSocket listen address (when `--tsnet` is false) |
+| `--data-dir` | `RPLAY_DATA_DIR` | `/data` (if writable) else `./data` | Directory for `consoles.json`, `profiles.json`, and `tsnet/` state |
+| `--udp-port` | `RPLAY_UDP_PORT` | `41642` | WebRTC `ICEUDPMux` port |
+| `--tcp-port` | `RPLAY_TCP_PORT` | `41643` | WebRTC `ICETCPMux` fallback port |
+| `--tailscale-ip` | `RPLAY_TAILSCALE_IP` | Auto-detected | Explicit `100.x.x.x` IP advertised via `NAT1To1IPs` |
+| `--allowed-users` | `RPLAY_ALLOWED_USERS` | Empty (allow tailnet) | Comma-separated Tailscale logins enforced via Serve headers or `WhoIs` |
+| `--mock` | `RPLAY_MOCK` | `false` | Force mock Remote Play engine even in `chiaki` builds |
+| `--web-dir` | `RPLAY_WEB_DIR` | Embedded `web/dist` | Optional filesystem path overriding embedded SPA assets |
+| `--tsnet` | `RPLAY_TSNET` | `false` | Run embedded Tailscale `tsnet` node with HTTPS TLS (`:443`) & `WhoIs` auth |
+| `--tsnet-hostname` | `RPLAY_TSNET_HOSTNAME` | `rplay` | Tailnet machine hostname when `--tsnet` is enabled |
+| `--tsnet-state-dir` | `RPLAY_TSNET_STATE_DIR` | `<data-dir>/tsnet` | Persistent directory for embedded `tsnet` node identity & TLS certs |
+| `--tsnet-authkey` | `RPLAY_TSNET_AUTHKEY` / `TS_AUTHKEY` | Empty (interactive URL) | Tailscale auth key for headless `--tsnet` enrollment |
+| `--tsnet-ephemeral` | `RPLAY_TSNET_EPHEMERAL` | `false` | Register `--tsnet` node as ephemeral |
+| `--tsnet-control-url` | `RPLAY_TSNET_CONTROL_URL` | Empty (Tailscale SaaS) | Optional custom Tailscale/Headscale control server URL |
+
+---
+
+## Controller Support Matrix
+
+| Controller Family | Transport Tier | Supported Capabilities |
+| :--- | :--- | :--- |
+| **Backbone One / MFi** | Tier 1 (Gamepad API) | Sticks, triggers, face/shoulder/D-pad, Backbone chords, Pillarbox Touchpad/PS/Mute |
+| **Xbox / XInput** | Tier 1 (Gamepad API) | Full standard layout + `vibrationActuator` dual-rumble (Chromium/supported browsers) |
+| **Nintendo Switch Pro / Joy-Con** | Tier 1 (Gamepad API) + Tier 2 (WebHID) | Auto VID `0x057e` detection, positional vs. labeled face-button swap; Switch Pro gyro via WebHID |
+| **DInput / Generic (8BitDo, Logitech, etc.)** | Tier 1 (Gamepad API + `SDL_GameControllerDB`) | VID/PID & hat axis (`h0.*`) mapping + interactive per-button remapper UI |
+| **Sony DualSense / Edge / DualShock 4** | Tier 1 (Gamepad API) + Tier 2 (WebHID) | Standard play everywhere (incl. iOS BT); Desktop Chromium WebHID adds 2-point touchpad, 6-axis IMU, PS/Mute, LED, adaptive triggers & rumble |
+
+---
+
+## Further Documentation
+
+- [PLAN.md](PLAN.md) — Architectural decisions, 5-phase roadmap, and verification status
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Media pipeline, 42-byte binary frame spec, REST/WS/DataChannel protocols, and port reference
+- [AGENTS.md](AGENTS.md) — Developer & AI agent guide, build commands, and strict invariants
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow and hardware test checklist
+- [LICENSE](LICENSE) — GNU AGPL v3.0 + OpenSSL linking exception
