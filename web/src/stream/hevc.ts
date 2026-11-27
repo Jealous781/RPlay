@@ -322,9 +322,9 @@ export class HevcVideoRenderer {
     const frame = this.reassembler.pushPacket(bytes);
     if (!frame) return this.queue;
 
-    // A missing frame ID means a frame was dropped (by the server under
-    // backpressure, or never completed). Every later delta depends on it.
-    if (this.lastFrameId !== null && frame.frameId !== ((this.lastFrameId + 1) & 0xffff)) {
+    // A missing frame ID before a delta frame means a frame was dropped (by the
+    // server under backpressure, or never completed). Wait for the next keyframe.
+    if (!frame.isKeyframe && this.lastFrameId !== null && frame.frameId !== ((this.lastFrameId + 1) & 0xffff)) {
       this.awaitKeyframe();
     }
     this.lastFrameId = frame.frameId;

@@ -68,6 +68,7 @@ export class StreamSession {
   private micChannel: RTCDataChannel | null = null;
   private videoChannel: RTCDataChannel | null = null;
   private micCapturer: MicCapturer | null = null;
+  private micDesired = false;
   private hevcRenderer: HevcVideoRenderer | null = null;
   private fallbackStream: MediaStream | null = null;
 
@@ -271,12 +272,14 @@ export class StreamSession {
 
   async setMicEnabled(enabled: boolean): Promise<void> {
     if (!enabled) {
+      this.micDesired = false;
       this.micCapturer?.stop();
       this.micCapturer = null;
       this.sendControl({ type: 'mic', enabled: false });
       return;
     }
 
+    this.micDesired = true;
     if (this.micCapturer) {
       this.sendControl({ type: 'mic', enabled: true });
       return;
@@ -292,11 +295,12 @@ export class StreamSession {
       if (this.micCapturer === capturer) {
         this.micCapturer = null;
       }
+      this.micDesired = false;
       capturer.stop();
       throw err;
     }
 
-    if (this.micCapturer !== capturer || !this.pc) {
+    if (this.micCapturer !== capturer || !this.pc || !this.micDesired) {
       capturer.stop();
       return;
     }
@@ -351,6 +355,7 @@ export class StreamSession {
       this.ws = null;
     }
 
+    this.micDesired = false;
     this.micCapturer?.stop();
     this.micCapturer = null;
 
@@ -417,6 +422,11 @@ export class StreamSession {
     const controlDc = pc.createDataChannel('control', {
       ordered: true,
     });
+    controlDc.onopen = () => {
+      if (!this.stopped && this.controlChannel === controlDc && this.micDesired) {
+        this.sendControl({ type: 'mic', enabled: true });
+      }
+    };
     controlDc.onmessage = (ev: MessageEvent) => {
       if (typeof ev.data !== 'string') return;
       try {

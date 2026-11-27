@@ -343,6 +343,7 @@ func (e *engine) StartSession(ctx context.Context, cfg remoteplay.SessionConfig,
 		pinCh:     make(chan bool, 4),
 		keyCh:     make(chan remoteplay.KeyboardEvent, 32),
 		doneCh:    make(chan struct{}),
+		micMuted:  true,
 	}
 
 	sessionsMu.Lock()

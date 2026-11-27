@@ -579,6 +579,38 @@ static bool rplay_h264_buffer_has_keyframe(const uint8_t *buf, size_t size)
 	return false;
 }
 
+static bool rplay_hevc_buffer_has_keyframe(const uint8_t *buf, size_t size)
+{
+	size_t i = 0;
+	while (i + 3 < size)
+	{
+		size_t sc_len = 0;
+		if (buf[i] == 0x00 && buf[i + 1] == 0x00)
+		{
+			if (buf[i + 2] == 0x01)
+				sc_len = 3;
+			else if (i + 4 < size && buf[i + 2] == 0x00 && buf[i + 3] == 0x01)
+				sc_len = 4;
+		}
+		if (sc_len > 0)
+		{
+			size_t nal_idx = i + sc_len;
+			if (nal_idx + 1 < size)
+			{
+				uint8_t nal_type = (buf[nal_idx] >> 1) & 0x3F;
+				if ((nal_type >= 16 && nal_type <= 21) || nal_type == 32 || nal_type == 33)
+					return true;
+			}
+			i += sc_len;
+		}
+		else
+		{
+			i++;
+		}
+	}
+	return false;
+}
+
 static bool rplay_video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user)
 {
 	RPlaySession *s = (RPlaySession *)user;
@@ -591,7 +623,9 @@ static bool rplay_video_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, b
 	if (!buf || buf_size == 0)
 		return true;
 
-	bool is_keyframe = rplay_h264_buffer_has_keyframe(buf, buf_size);
+	bool is_keyframe = chiaki_codec_is_h265(s->session.connect_info.video_profile.codec)
+		? rplay_hevc_buffer_has_keyframe(buf, buf_size)
+		: rplay_h264_buffer_has_keyframe(buf, buf_size);
 	goOnVideoSample(s->handle, (void *)buf, buf_size, is_keyframe);
 	return true;
 }
@@ -733,6 +767,7 @@ RPlaySession *rplay_session_start(uintptr_t handle, const RPlaySessionConfig *cf
 	ChiakiErrorCode err = chiaki_session_init(&s->session, &info, &s->log);
 	if (err != CHIAKI_ERR_SUCCESS)
 	{
+		pthread_mutex_destroy(&s->mic_mutex);
 		free(s);
 		if (err_out)
 			*err_out = err;
@@ -759,6 +794,7 @@ RPlaySession *rplay_session_start(uintptr_t handle, const RPlaySessionConfig *cf
 	if (err != CHIAKI_ERR_SUCCESS)
 	{
 		chiaki_session_fini(&s->session);
+		pthread_mutex_destroy(&s->mic_mutex);
 		free(s);
 		if (err_out)
 			*err_out = err;
