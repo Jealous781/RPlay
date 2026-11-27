@@ -69,6 +69,8 @@ typedef struct rplay_stream_stats_t {
 } RPlayStreamStats;
 
 ChiakiErrorCode rplay_chiaki_global_init(void);
+// Selects which libchiaki log categories are printed (CHIAKI_LOG_* flags).
+void rplay_set_log_mask(int mask);
 
 // extra_hosts_csv is an optional comma-separated list of IPv4 addresses or host
 // names to probe directly in addition to every local broadcast address.

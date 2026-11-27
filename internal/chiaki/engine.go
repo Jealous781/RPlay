@@ -42,6 +42,17 @@ func Available() bool {
 	return true
 }
 
+// SetLogLevel selects how much libchiaki prints (see LogLevels). It applies to
+// sessions, discovery and pairing started afterwards.
+func SetLogLevel(level string) error {
+	mask, err := ParseLogLevel(level)
+	if err != nil {
+		return err
+	}
+	C.rplay_set_log_mask(C.int(mask))
+	return nil
+}
+
 // NewEngine initializes libchiaki global state and returns the real libchiaki remoteplay.Engine.
 func NewEngine() (remoteplay.Engine, error) {
 	initOnce.Do(func() {
@@ -430,9 +441,17 @@ type session struct {
 	keyCh     chan remoteplay.KeyboardEvent
 	doneCh    chan struct{}
 
+	// idrPending is set while a keyframe request for a dropped frame is in flight.
+	idrPending atomic.Bool
+
 	ctrlMu   sync.RWMutex
 	cSession *C.RPlaySession
 	stopped  bool
+
+	// micMu guards the mic toggle state. SetControllerState only holds ctrlMu
+	// for reading, and the input DataChannel and dead-man timer call it
+	// concurrently, so these fields need their own lock.
+	micMu    sync.Mutex
 	micMuted bool
 	prevMic  bool
 
@@ -610,6 +629,8 @@ func (s *session) SetControllerState(state protocol.ControllerState) {
 	C.rplay_session_set_controller_state(s.cSession, &cs)
 
 	micPressed := state.Buttons&protocol.ButtonMicMute != 0
+	s.micMu.Lock()
+	defer s.micMu.Unlock()
 	if micPressed && !s.prevMic {
 		s.micMuted = !s.micMuted
 		C.rplay_session_toggle_mic(s.cSession, C.bool(s.micMuted))
@@ -623,7 +644,9 @@ func (s *session) SetMicMuted(muted bool) error {
 	if s.stopped || s.cSession == nil {
 		return errors.New("session is stopped")
 	}
+	s.micMu.Lock()
 	s.micMuted = muted
+	s.micMu.Unlock()
 	if code := C.rplay_session_toggle_mic(s.cSession, C.bool(muted)); code != C.CHIAKI_ERR_SUCCESS {
 		return chiakiError("toggle mic", code)
 	}
@@ -636,7 +659,10 @@ func (s *session) SendMicPCM(monoPCM []byte) error {
 	}
 	s.ctrlMu.RLock()
 	defer s.ctrlMu.RUnlock()
-	if s.stopped || s.cSession == nil || s.micMuted {
+	s.micMu.Lock()
+	muted := s.micMuted
+	s.micMu.Unlock()
+	if s.stopped || s.cSession == nil || muted {
 		return nil
 	}
 	cBuf := C.CBytes(monoPCM)
@@ -776,6 +802,16 @@ func goOnVideoSample(handle C.uintptr_t, buf unsafe.Pointer, size C.size_t, isKe
 	select {
 	case s.videoCh <- videoSample{nal: data, isKeyframe: bool(isKeyframe)}:
 	default:
+		// The frame is lost and every later frame references it. PlayStation
+		// streams carry no periodic keyframes, so ask for one. This runs on a
+		// Takion thread, which must not block: the request goes to a goroutine,
+		// and at most one is outstanding.
+		if s.idrPending.CompareAndSwap(false, true) {
+			go func() {
+				defer s.idrPending.Store(false)
+				s.RequestKeyframe()
+			}()
+		}
 	}
 }
 

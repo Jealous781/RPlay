@@ -89,6 +89,10 @@
   let controllerModalOpen = $state(false);
 
   let connectedGamepads = $state<ConnectedGamepadInfo[]>([]);
+  // Pads that already received their saved profile. Re-applying on every
+  // controller-list change would overwrite unsaved tuning in the modal.
+  const profiledPads = new Set<string>();
+  const padKey = (gp: ConnectedGamepadInfo): string => `${gp.index}:${gp.id}`;
   let activeController = $state<ActiveControllerInfo | null>(null);
 
   const inputManager = new InputManager({
@@ -97,7 +101,14 @@
     },
     onControllersChange: ({ gamepads, webhid }) => {
       connectedGamepads = gamepads;
-      applySavedProfiles(gamepads, profiles);
+      const current = new Set(gamepads.map(padKey));
+      for (const key of profiledPads) {
+        if (!current.has(key)) profiledPads.delete(key);
+      }
+      applySavedProfiles(
+        gamepads.filter((gp) => !profiledPads.has(padKey(gp))),
+        profiles
+      );
 
       if (webhid.length > 0) {
         const hid = webhid[0];
@@ -136,6 +147,7 @@
       const match =
         savedProfiles.find((p) => p.id === gp.id) ??
         savedProfiles.find((p) => p.kind === gp.profile.kind);
+      profiledPads.add(padKey(gp));
       if (match) {
         inputManager.setProfile(gp.id, match);
       }
@@ -272,11 +284,9 @@
   }
 
   async function handleSaveProfile(profile: ControllerProfile): Promise<void> {
-    const merged = [
-      ...profiles.filter((p) => p.id !== profile.id && p.kind !== profile.kind),
-      profile,
-    ];
-    const savedList = await apiClient.saveProfiles(merged);
+    // Saves only this profile, so other controllers' profiles (from this or
+    // another device) are kept.
+    const savedList = await apiClient.saveProfile($state.snapshot(profile));
     profiles = savedList;
     inputManager.setProfile(profile.id, profile);
     applySavedProfiles(connectedGamepads, savedList);

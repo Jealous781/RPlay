@@ -1,7 +1,7 @@
 # RPlay Project Review
 
 **Reviewed:** 2026-11-27, against the repository as it stood before its first commit (chiaki-ng pinned at `43728af`).
-**Status updated:** 2026-11-27, after the fixes and features below were implemented. Everything marked fixed or implemented is in the working tree on top of the initial commit `0c1d78f`.
+**Status updated:** 2026-11-27. The security fixes and features are in commit `128da43`; the remaining bug fixes (3.4–3.6 and most of 3.9) are in the commit after it.
 
 ## Summary
 
@@ -9,7 +9,7 @@ The review found three groups of problems and recommended a set of features:
 
 1. The repository could not be committed correctly (section 1). **Fixed.**
 2. The API leaked console pairing keys and had no cross-origin protection (section 2). **Fixed.**
-3. Several session-lifecycle bugs, one of which probably broke reconnect after iOS backgrounding (section 3). **The session bugs are fixed; four unrelated bugs are still open.**
+3. Several session-lifecycle bugs, one of which probably broke reconnect after iOS backgrounding (section 3). **Fixed**, apart from two device-specific suspicions and the Docker health check.
 4. Recommended features (section 4). **Implemented, except two smaller items.**
 
 Nothing below has been run against a physical console or on an iPhone, and the new screens have not been opened in a browser. What "verified" means for each item is stated next to it.
@@ -25,12 +25,12 @@ Nothing below has been run against a physical console or on an iPhone, and the n
 | 3.1 | Session leak when the console ends the session | Fixed | Go test with a fake engine |
 | 3.2 | Reconnect after a WebSocket drop | Fixed | Go and client tests; end-to-end test with a WebRTC client. Not on a device |
 | 3.3 | Two devices fight over one console | Fixed | Same as 3.2 |
-| 3.4 | HEVC can freeze permanently | **Open** | — |
-| 3.5 | Saved profiles cause runaway recursion | **Open** | — |
-| 3.6 | Keyboard capture is app-wide | **Open** | — |
+| 3.4 | HEVC can freeze permanently | Fixed | Renderer tests with a fake decoder (fail on the old code). Not on a PS5 |
+| 3.5 | Saved profiles cause runaway recursion | Fixed | Poller tests (fail on the old code); store and endpoint tests |
+| 3.6 | Keyboard capture is app-wide | Fixed | Input manager tests |
 | 3.7 | Terminal statuses not terminal on the client | Fixed | Client tests |
 | 3.8 | Console status goes stale | Fixed | Go tests |
-| 3.9 | Smaller issues | Partly addressed | See section 3.9 |
+| 3.9 | Smaller issues | Mostly fixed | See section 3.9 |
 | 4.1 | Wake-and-connect with live status | Implemented | Go tests; client tests. Needs a real console |
 | 4.2 | Console login PIN prompt | Implemented | End-to-end test against the mock console. Needs a real console |
 | 4.3 | Text input passthrough (opt-in) | Implemented | End-to-end test against the mock console. Needs a real console |
@@ -38,7 +38,7 @@ Nothing below has been run against a physical console or on an iPhone, and the n
 | 4.5 | Console-side stream statistics | Implemented | Go test of the relay. Real values need a console |
 | 4.6 | Release pipeline and source link | Implemented | Version and source link checked in a built image; workflows linted, never run |
 | 4.7 | Smaller additions | 3 of 5 implemented | See section 4.7 |
-| 5 | Test gaps | Partly closed | 54 Go tests (was 25), 57 frontend tests (was 33) |
+| 5 | Test gaps | Mostly closed | 57 Go tests (was 25), 71 frontend tests (was 33) |
 
 ## How this was checked
 
@@ -55,8 +55,8 @@ Nothing below has been run against a physical console or on an iPhone, and the n
 | Check | Result |
 | :--- | :--- |
 | `go vet ./...`, `gofmt`, `go mod tidy -diff` | Clean |
-| `go test -race ./...` | 54 tests pass, repeated runs |
-| `vitest` | 57 tests pass |
+| `go test -race ./...` | 57 tests pass, repeated runs |
+| `vitest` | 71 tests pass |
 | `svelte-check` | 0 errors, 0 warnings |
 | C bridge against libchiaki (`-tags chiaki`) | Compiles and links with no warnings |
 | Production Docker image | Builds; starts in mock mode; API and web app smoke-tested |
@@ -130,20 +130,24 @@ A second `start` silently took the session, and the first client's recovery took
 
 **Fix:** see 4.4. A request for different settings now restarts the Remote Play session.
 
-### 3.4 HEVC can freeze permanently — open
+### 3.4 HEVC could freeze permanently — fixed
 
-- **Decoder errors are unrecoverable.** The error callback only sets `waitingForKeyframe` ([hevc.ts](web/src/stream/hevc.ts)). A new decoder is created, but `configuredCodec` still holds the old value, so it is never configured and every later frame is dropped.
-- **Delta frames are dropped without recovery** in three places, none of which requests a keyframe: the client backpressure guard in `hevc.ts`, the server DataChannel buffer guard in `sendVideoDataChannel` ([peer.go](internal/webrtc/peer.go)), and a full video channel in `goOnVideoSample` ([engine.go](internal/chiaki/engine.go), which affects H.264 too). PlayStation streams do not send periodic IDR frames.
+- **Decoder errors were unrecoverable.** After an error the replacement decoder was never configured, because the renderer still remembered the old codec string. Now an error forgets the decoder and its configuration, and the next keyframe configures a new one.
+- **Delta frames were dropped without recovery.** Every drop now makes the renderer skip to the next keyframe and ask the console for one (at most every 500 ms):
+  - the client backpressure guard in [hevc.ts](web/src/stream/hevc.ts);
+  - the server DataChannel buffer guard in [peer.go](internal/webrtc/peer.go), which now numbers dropped frames too, so the browser sees the gap;
+  - a full video channel in the CGo bridge ([engine.go](internal/chiaki/engine.go)), which now requests a keyframe itself. This also covers H.264.
+- **Frames could be decoded out of order** while the decoder was being configured. Decoding is now serialised.
 
-### 3.5 Saved controller profiles cause runaway recursion — open
+### 3.5 Saved controller profiles caused runaway recursion — fixed
 
-`GamepadPoller.setProfile` fires `onControllersChange`, whose handler calls `setProfile` again ([gamepad.ts](web/src/input/gamepad.ts), `applySavedProfiles` in [App.svelte](web/src/App.svelte)). Once a saved profile matches a connected pad, each poll makes thousands of re-entrant calls. Saving a profile also deletes every other profile of the same kind, and saves from two devices overwrite each other.
+- `GamepadPoller.setProfile` only notifies listeners when what they display changes, and the app applies a saved profile once per newly connected pad. Unsaved tuning in the controller dialog now previews instead of being overwritten.
+- Saving a profile no longer deletes other controllers' profiles of the same kind.
+- The web app saves one profile at a time through the new `PUT /api/profiles/{id}`, so saves from two devices no longer overwrite each other.
 
-### 3.6 Keyboard capture is app-wide — open
+### 3.6 Keyboard capture was app-wide — fixed
 
-The input manager starts at app mount and calls `preventDefault()` for Enter, Space, arrows, WASD and others ([manager.ts](web/src/input/manager.ts)), so Enter on a focused dashboard button does nothing. Modifiers are not checked.
-
-The new PIN and text fields are unaffected, because the handler already skips editable elements.
+The keyboard drives the controller only while a stream is in front of the user, and not while one of its dialogs (PIN, takeover, ended, text entry) is open. Key combinations with Ctrl, Cmd or Alt are left to the browser and release any held keys, which avoids macOS's missing key-up events.
 
 ### 3.7 Terminal statuses were not terminal on the client — fixed
 
@@ -164,14 +168,16 @@ Status only changed on a manual scan, and a console that stopped answering kept 
 | Dashboard showed "Sent wake packet" even when the wake call failed | Fixed |
 | A long-lived PWA kept running old JavaScript after a server upgrade | Fixed (4.7, update prompt) |
 | iOS may leave `<video>` paused after backgrounding | Addressed: the client calls `play()` when the page becomes visible. Not tested on iOS |
-| `SetControllerState` writes `prevMic` and `micMuted` under a read lock ([engine.go](internal/chiaki/engine.go)) | Open |
-| The dead-man timer allocates a new timer for every input frame ([peer.go](internal/webrtc/peer.go)) | Open |
-| libchiaki logs at debug level to stdout with no way to turn it down ([bridge.c](internal/chiaki/bridge.c)) | Open |
-| `envInt` and `envBool` silently fall back on invalid values ([main.go](cmd/rplay/main.go)) | Open |
-| The systemd unit's `Documentation=` URL is a placeholder ([rplay.service](deploy/rplay.service)) | Open |
-| The Docker image has no `HEALTHCHECK`; a bind-mounted `./data` owned by another UID is not writable | Open |
-| "Reconnect" does not re-acquire the screen wake lock; an early `MicCapturer` failure leaves the microphone open; the service worker never prunes old bundles | Open (reported by the frontend review, not re-read) |
-| DualSense/DS4 on iOS may be classified as MFi; Bluetooth DualSense over WebHID may stay in simple-report mode | Open (suspected, needs a device) |
+| `SetControllerState` wrote mic state under a read lock | Fixed: the mic state has its own lock |
+| The dead-man timer allocated a new timer for every input frame | Fixed: one timer per session is re-armed; tested |
+| libchiaki logged at debug level with no way to turn it down | Fixed: `--log-level` / `RPLAY_LOG_LEVEL`, default `info` |
+| `envInt` and `envBool` silently fell back on invalid values | Fixed: an invalid value stops startup with a message |
+| The systemd unit's `Documentation=` URL was a placeholder | Fixed: removed |
+| "Reconnect" did not re-acquire the screen wake lock | Fixed |
+| An early `MicCapturer` failure left the microphone open | Fixed; tested |
+| The service worker never pruned old bundles | Fixed: keeps the 24 most recent assets |
+| The Docker image has no `HEALTHCHECK` | **Open.** In `--tsnet` mode nothing listens locally, and in Serve mode loopback requests need an identity, so a check needs a dedicated endpoint first |
+| DualSense/DS4 on iOS may be classified as MFi; Bluetooth DualSense over WebHID may stay in simple-report mode | **Open** (suspected, needs a device) |
 
 ---
 
@@ -242,9 +248,11 @@ The HUD shows packet loss, lost frames and bitrate for the console → server le
 | Signaling end to end | None | 3 tests with a WebRTC client against the mock console |
 | `stream/client.ts` | None | 16 tests of the reconnect, resume, takeover and wake state machine |
 | Phone motion mapping | — | 8 tests |
-| `HevcVideoRenderer` | None | None (3.4 lives here) |
-| `input/manager.ts`, `GamepadPoller`, App wiring | None | None (3.5 and 3.6 live here) |
-| WebHID drivers, `MicCapturer`, `sw.js`, Svelte components | None | None |
+| `HevcVideoRenderer` | None | 7 tests: ordering, decoder errors, gaps, backpressure, request rate |
+| `GamepadPoller` profiles, `InputManager` keyboard | None | 5 tests |
+| `MicCapturer` cleanup | None | 2 tests |
+| Dead-man timer | None | 1 test |
+| WebHID drivers, `sw.js`, Svelte components | None | None |
 
 ---
 
@@ -255,11 +263,13 @@ The HUD shows packet loss, lost frames and bitrate for the console → server le
 - **A custom domain in front of RPlay** needs `--allowed-hosts`, and `--allowed-origins` if the proxy rewrites `Host`.
 - **Play on a console that is already streaming** shows a prompt instead of taking the session.
 - **The server probes known consoles** about once every five seconds while a dashboard is open.
+- **Invalid environment values stop startup** (for example `RPLAY_TSNET=yes`); use `true` or `false`.
+- **libchiaki is quieter:** debug lines are off unless `--log-level debug`.
+- **Keyboard keys only control the console during a stream**, not on the dashboard.
 
 ## Suggested next steps
 
-1. Try the changes on a real console and an iPhone: reconnect after backgrounding, wake from rest mode, the login PIN, text input, and the gyro axes.
-2. Fix 3.5 (profile recursion) and 3.6 (keyboard capture): small, self-contained, and they affect every session.
-3. Fix 3.4 (HEVC recovery) and add tests for `HevcVideoRenderer`.
-4. Push to GitHub and let the CI and release workflows run once.
-5. Work through the open rows in 3.9.
+1. Try the changes on a real console and an iPhone: reconnect after backgrounding, wake from rest mode, the login PIN, text input, HEVC recovery and the gyro axes.
+2. Push to GitHub and let the CI and release workflows run once.
+3. Check the two device-specific suspicions in 3.9 with a DualSense on iOS and over Bluetooth WebHID.
+4. Add a health endpoint usable without an identity, then a Docker `HEALTHCHECK`.

@@ -153,6 +153,9 @@ export class InputManager {
   private motionState: ControllerState | null = null;
   private motionSource: DeviceMotionSource | null = null;
   private pressedKeys = new Set<string>();
+  // Keys map to controller buttons only while a stream wants them. Otherwise
+  // Enter, Space and arrows must keep working for the page itself.
+  private keyboardCaptureActive = false;
 
   private lastEmittedState: ControllerState = createNeutralState();
   private seq = 0;
@@ -167,7 +170,13 @@ export class InputManager {
   private lastDeviceVibrateAt = 0;
 
   private readonly onKeyDown = (ev: KeyboardEvent) => {
-    if (!this.enableKeyboard || isEditableTarget(ev.target)) return;
+    if (!this.enableKeyboard || !this.keyboardCaptureActive || isEditableTarget(ev.target)) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) {
+      // A browser or OS shortcut. macOS also withholds keyup for keys released
+      // while Cmd is held, so drop everything rather than risk a stuck button.
+      this.releaseKeys();
+      return;
+    }
     if (ev.code in KEYBOARD_BUTTON_MAP || ev.code === 'KeyW' || ev.code === 'KeyA' || ev.code === 'KeyS' || ev.code === 'KeyD') {
       ev.preventDefault();
       if (!this.pressedKeys.has(ev.code)) {
@@ -295,6 +304,21 @@ export class InputManager {
     if (profile.kind === 'nintendo') {
       this.webhid.setNintendoSwap(profile.nintendoSwap);
     }
+  }
+
+  /** Turns keyboard-to-controller mapping on while a stream is in front of the user. */
+  setKeyboardCaptureActive(active: boolean): void {
+    if (this.keyboardCaptureActive === active) return;
+    this.keyboardCaptureActive = active;
+    if (!active) {
+      this.releaseKeys();
+    }
+  }
+
+  private releaseKeys(): void {
+    if (this.pressedKeys.size === 0) return;
+    this.pressedKeys.clear();
+    this.emitIfChanged();
   }
 
   setOnPhysicalActivity(cb: (() => void) | null): void {

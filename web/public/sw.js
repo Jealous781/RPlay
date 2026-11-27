@@ -1,4 +1,16 @@
 const CACHE_NAME = 'rplay-shell-v1';
+// Bundles are content-hashed, so every release adds new files. Keep only the
+// most recently cached ones instead of growing the cache forever.
+const MAX_CACHED_ASSETS = 24;
+
+async function trimCache(cache) {
+  const keys = await cache.keys();
+  const assets = keys.filter((req) => new URL(req.url).pathname.startsWith('/assets/'));
+  const excess = assets.length - MAX_CACHED_ASSETS;
+  for (let i = 0; i < excess; i++) {
+    await cache.delete(assets[i]);
+  }
+}
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -70,7 +82,10 @@ self.addEventListener('fetch', (event) => {
         .then((response) => {
           if (response.ok && response.type === 'basic') {
             const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.delete(request).then(() => cache.put(request, copy)).then(() => trimCache(cache)))
+              .catch(() => undefined);
           }
           return response;
         })

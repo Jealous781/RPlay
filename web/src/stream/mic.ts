@@ -87,6 +87,9 @@ export class MicCapturer {
   private gainNode: GainNode | null = null;
   private readonly batcher = new MicFrameBatcher();
   private running = false;
+  // Bumped by stop(), so a start() still awaiting permission or audio setup
+  // knows to release what it acquired instead of keeping the microphone open.
+  private generation = 0;
 
   constructor(private readonly onFrame: (frameBytes: Uint8Array) => void) {}
 
@@ -103,6 +106,7 @@ export class MicCapturer {
       throw new Error('Microphone capture is not supported in this browser');
     }
 
+    const gen = ++this.generation;
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -113,28 +117,46 @@ export class MicCapturer {
       },
       video: false,
     });
+    if (gen !== this.generation) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    // Owned from here on: stop() releases it, including when setup below throws.
+    this.stream = stream;
 
+    try {
+      await this.setUpAudioGraph(stream, gen);
+    } catch (err) {
+      if (gen === this.generation) {
+        this.stop();
+      }
+      throw err;
+    }
+  }
+
+  private async setUpAudioGraph(stream: MediaStream, gen: number): Promise<void> {
     const win = window as unknown as {
       AudioContext?: typeof AudioContext;
       webkitAudioContext?: typeof AudioContext;
     };
     const AudioCtx = win.AudioContext ?? win.webkitAudioContext;
     if (!AudioCtx) {
-      stream.getTracks().forEach((t) => t.stop());
       throw new Error('Web Audio API is unavailable for microphone capture');
     }
 
     const ctx = new AudioCtx({ sampleRate: MIC_TARGET_SAMPLE_RATE });
+    this.audioCtx = ctx;
     if (ctx.state === 'suspended') {
       await ctx.resume().catch(() => {});
+    }
+    if (gen !== this.generation) {
+      return;
     }
 
     const source = ctx.createMediaStreamSource(stream);
     const silentGain = ctx.createGain();
     silentGain.gain.value = 0;
 
-    this.stream = stream;
-    this.audioCtx = ctx;
     this.sourceNode = source;
     this.gainNode = silentGain;
     this.batcher.reset();
@@ -195,6 +217,7 @@ export class MicCapturer {
   }
 
   stop(): void {
+    this.generation += 1;
     this.running = false;
     this.batcher.reset();
 

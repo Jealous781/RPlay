@@ -193,6 +193,7 @@ Chord mode can be toggled or customized per controller inside the **Controller C
 | `--allowed-origins` | `RPLAY_ALLOWED_ORIGINS` | Empty | Extra browser origins (`https://rplay.example.com`) trusted for API writes and WebSockets, for reverse proxies that rewrite the `Host` header |
 | `--source-url` | `RPLAY_SOURCE_URL` | Set at build time | Where users of your server can get its source code; shown in the dashboard footer (AGPL §13). Set it if you run a modified build |
 | `--version` | — | — | Print the version and exit |
+| `--log-level` | `RPLAY_LOG_LEVEL` | `info` | libchiaki log detail: `error`, `warning`, `info`, `debug`, `verbose` |
 | `--mock` | `RPLAY_MOCK` | `false` | Force mock Remote Play engine even in `chiaki` builds |
 | `--web-dir` | `RPLAY_WEB_DIR` | Embedded `web/dist` | Optional filesystem path overriding embedded SPA assets |
 | `--tsnet` | `RPLAY_TSNET` | `false` | Run embedded Tailscale `tsnet` node with HTTPS TLS (`:443`) & `WhoIs` auth |

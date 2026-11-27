@@ -59,6 +59,7 @@ func main() {
 		tsnetControlURL string
 		sourceURLFlag   string
 		showVersion     bool
+		logLevel        string
 	)
 
 	flag.StringVar(&listenAddr, "listen", envString("RPLAY_LISTEN", "127.0.0.1:8080"), "HTTP listen address (when --tsnet is false)")
@@ -80,6 +81,7 @@ func main() {
 	flag.StringVar(&tsnetControlURL, "tsnet-control-url", envString("RPLAY_TSNET_CONTROL_URL", ""), "Optional Tailscale/Headscale control server URL for --tsnet")
 	flag.StringVar(&sourceURLFlag, "source-url", envString("RPLAY_SOURCE_URL", sourceURL), "URL where users can get the source code of this build (shown in the UI; AGPL section 13)")
 	flag.BoolVar(&showVersion, "version", false, "Print the version and exit")
+	flag.StringVar(&logLevel, "log-level", envString("RPLAY_LOG_LEVEL", "info"), "libchiaki log detail: "+strings.Join(chiaki.LogLevels, ", "))
 	flag.Parse()
 
 	if showVersion {
@@ -91,6 +93,10 @@ func main() {
 		if u, err := url.Parse(sourceURLFlag); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			log.Fatalf("--source-url must be an http(s) URL, got %q", sourceURLFlag)
 		}
+	}
+
+	if err := chiaki.SetLogLevel(logLevel); err != nil {
+		log.Fatalf("--log-level: %v", err)
 	}
 
 	extraOrigins := splitCSV(allowedOrigins)
@@ -344,22 +350,31 @@ func envString(key, fallback string) string {
 	return fallback
 }
 
+// envInt and envBool refuse to start on an unparseable value: silently using
+// the default would, for example, turn RPLAY_ALLOW_ANONYMOUS=yes into "false"
+// or RPLAY_TSNET=on into a server on the wrong listener.
 func envInt(key string, fallback int) int {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
 	}
-	return fallback
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		log.Fatalf("%s=%q is not a whole number", key, v)
+	}
+	return n
 }
 
 func envBool(key string, fallback bool) bool {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil {
-			return b
-		}
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
 	}
-	return fallback
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		log.Fatalf("%s=%q is not a boolean (use true or false)", key, v)
+	}
+	return b
 }
 
 func splitCSV(raw string) []string {

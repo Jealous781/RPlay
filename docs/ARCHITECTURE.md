@@ -136,6 +136,7 @@ Used identically by Go ([internal/protocol/types.go](internal/protocol/types.go)
 | `GET /api/sessions` | Lists live streaming sessions (`consoleId`, `state`, `attached`, `owner`, `startedAt`, `settings`) so the dashboard can show which consoles are in use. |
 | `GET /api/profiles` | Lists saved controller profiles from `profiles.json`. |
 | `PUT /api/profiles` | Atomically replaces saved controller profiles (`ControllerProfile[]`). |
+| `PUT /api/profiles/{id}` | Saves one controller profile and returns the full list. Other profiles are untouched, so two devices saving different controllers do not overwrite each other. The web app uses this. |
 
 ### WebSocket Signaling (`GET /ws/session/{id}`)
 - **Client → Server:**

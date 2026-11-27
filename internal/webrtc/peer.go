@@ -201,10 +201,15 @@ type consoleSession struct {
 	videoStartedAt time.Time
 	videoFrameSeq  uint16
 
-	graceTimer   *time.Timer
-	graceGen     uint64
-	deadmanTimer *time.Timer
-	deadmanGen   uint64
+	graceTimer *time.Timer
+	graceGen   uint64
+	// The input dead-man timer. Input arrives about 120 times a second, so one
+	// timer is re-armed rather than a new one allocated per frame. A firing
+	// timer zeroes the controller only if no input arrived for the full timeout.
+	deadmanTimer   *time.Timer
+	deadmanArmed   bool
+	deadmanPCGen   uint64
+	deadmanInputAt time.Time
 
 	// Prompts the console is waiting on. They are replayed whenever a control
 	// channel opens, so a browser that connects or reconnects after the console
@@ -1178,22 +1183,28 @@ func (cs *consoleSession) attachDataChannel(dc *webrtc.DataChannel, gen uint64) 
 }
 
 func (cs *consoleSession) resetDeadmanLocked(pcGen uint64) {
-	cs.deadmanGen++
-	gen := cs.deadmanGen
-	if cs.deadmanTimer != nil {
-		cs.deadmanTimer.Stop()
+	cs.deadmanArmed = true
+	cs.deadmanPCGen = pcGen
+	cs.deadmanInputAt = time.Now()
+	if cs.deadmanTimer == nil {
+		cs.deadmanTimer = time.AfterFunc(inputDeadmanTimeout, cs.onDeadmanTimeout)
+		return
 	}
-	cs.deadmanTimer = time.AfterFunc(inputDeadmanTimeout, func() {
-		cs.onDeadmanTimeout(pcGen, gen)
-	})
+	cs.deadmanTimer.Reset(inputDeadmanTimeout)
 }
 
-func (cs *consoleSession) onDeadmanTimeout(pcGen uint64, gen uint64) {
+func (cs *consoleSession) onDeadmanTimeout() {
 	cs.mu.Lock()
-	if cs.stopped || cs.pcGen != pcGen || cs.deadmanGen != gen {
+	if cs.stopped || !cs.deadmanArmed || cs.pcGen != cs.deadmanPCGen {
 		cs.mu.Unlock()
 		return
 	}
+	// A timer that fired just as new input re-armed it must not zero the controller.
+	if quiet := time.Since(cs.deadmanInputAt); quiet < inputDeadmanTimeout {
+		cs.mu.Unlock()
+		return
+	}
+	cs.deadmanArmed = false
 	rp := cs.rpSession
 	cs.mu.Unlock()
 
@@ -1203,7 +1214,7 @@ func (cs *consoleSession) onDeadmanTimeout(pcGen uint64, gen uint64) {
 }
 
 func (cs *consoleSession) zeroControllerLocked() {
-	cs.deadmanGen++
+	cs.deadmanArmed = false
 	if cs.deadmanTimer != nil {
 		cs.deadmanTimer.Stop()
 	}
@@ -1314,12 +1325,14 @@ func (cs *consoleSession) sendVideoDataChannel(frame []byte, isKeyframe bool) {
 		cs.mu.Unlock()
 		return
 	}
+	// Number every frame, including ones dropped below, so the browser sees the
+	// gap and waits for (and asks for) a keyframe instead of decoding garbage.
+	cs.videoFrameSeq++
+	frameID := cs.videoFrameSeq
 	if !isKeyframe && dc.BufferedAmount() > videoDCMaxBuffered {
 		cs.mu.Unlock()
 		return
 	}
-	cs.videoFrameSeq++
-	frameID := cs.videoFrameSeq
 	timestampMs := uint32(time.Since(cs.videoStartedAt).Milliseconds())
 	hdr := cs.settings.HDR
 	cs.mu.Unlock()

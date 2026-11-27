@@ -283,6 +283,40 @@ func (s *Store) ReplaceProfiles(profiles []protocol.ControllerProfile) error {
 	return nil
 }
 
+// UpsertProfile saves one controller profile, replacing a stored profile with
+// the same ID and leaving every other profile untouched. Unlike
+// ReplaceProfiles, two devices saving different controllers cannot overwrite
+// each other's work.
+func (s *Store) UpsertProfile(profile protocol.ControllerProfile) error {
+	if strings.TrimSpace(profile.ID) == "" {
+		return errors.New("profile id must not be empty")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	next := cloneProfiles(s.profiles)
+	updated := cloneProfiles([]protocol.ControllerProfile{profile})[0]
+	updated.UpdatedAt = time.Now().UTC()
+	replaced := false
+	for i := range next {
+		if next[i].ID == updated.ID {
+			next[i] = updated
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		next = append(next, updated)
+	}
+
+	if err := writeJSONAtomic(s.profilesPath(), next); err != nil {
+		return err
+	}
+	s.profiles = next
+	return nil
+}
+
 // GetPSNAccount returns the saved PSN Account ID, if linked.
 func (s *Store) GetPSNAccount() (protocol.PSNAccount, bool) {
 	s.mu.RLock()

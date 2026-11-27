@@ -230,3 +230,38 @@ func TestStorePSNAccountPersistenceAndPermissions(t *testing.T) {
 		t.Fatalf("expected PSN account cleared")
 	}
 }
+
+func TestStoreUpsertProfileKeepsOtherProfiles(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	a := protocol.ControllerProfile{ID: "pad-a", Kind: "sony", DeadzoneLeft: 0.1}
+	b := protocol.ControllerProfile{ID: "pad-b", Kind: "sony", DeadzoneLeft: 0.2}
+	if err := store.UpsertProfile(a); err != nil {
+		t.Fatalf("UpsertProfile a: %v", err)
+	}
+	if err := store.UpsertProfile(b); err != nil {
+		t.Fatalf("UpsertProfile b: %v", err)
+	}
+	a.DeadzoneLeft = 0.3
+	if err := store.UpsertProfile(a); err != nil {
+		t.Fatalf("UpsertProfile a again: %v", err)
+	}
+	if err := store.UpsertProfile(protocol.ControllerProfile{}); err == nil {
+		t.Fatalf("a profile without an id was accepted")
+	}
+
+	reloaded, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	got := reloaded.ListProfiles()
+	if len(got) != 2 || got[0].ID != "pad-a" || got[0].DeadzoneLeft != 0.3 || got[1].ID != "pad-b" || got[1].DeadzoneLeft != 0.2 {
+		t.Fatalf("profiles = %+v", got)
+	}
+	if got[0].UpdatedAt.IsZero() {
+		t.Fatalf("UpdatedAt not set")
+	}
+}

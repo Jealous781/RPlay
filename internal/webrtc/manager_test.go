@@ -766,3 +766,40 @@ func TestConsoleStatsReachTheBrowser(t *testing.T) {
 		}
 	}
 }
+
+// The dead-man timer zeroes the controller when input stops, but never while
+// input keeps arriving.
+func TestDeadmanTimer(t *testing.T) {
+	mgr, engine := newTestManager(t, time.Minute)
+	client := newTestClient(t, mgr, "conn-a")
+	client.start(nil)
+	session := engine.started()[0]
+
+	// Steady input for longer than the timeout: no neutral state in between.
+	stop := time.Now().Add(3 * inputDeadmanTimeout)
+	seq := uint16(1)
+	client.press(protocol.ButtonCross, seq)
+	session.waitForButtons(t, protocol.ButtonCross)
+	for time.Now().Before(stop) {
+		seq++
+		client.press(protocol.ButtonCross, seq)
+		time.Sleep(inputDeadmanTimeout / 10)
+	}
+	for drained := false; !drained; {
+		select {
+		case state := <-session.states:
+			if state.Buttons != protocol.ButtonCross {
+				t.Fatalf("controller was zeroed while input was still arriving: %+v", state)
+			}
+		default:
+			drained = true
+		}
+	}
+
+	// Input stops: the controller is zeroed after the timeout, not before.
+	stoppedAt := time.Now()
+	session.waitForButtons(t, 0)
+	if waited := time.Since(stoppedAt); waited < inputDeadmanTimeout*8/10 {
+		t.Fatalf("controller zeroed after %s, before the %s timeout", waited, inputDeadmanTimeout)
+	}
+}

@@ -15,9 +15,17 @@
 #include <sys/socket.h>
 #include <time.h>
 
+// Categories libchiaki prints, set once at startup by rplay_set_log_mask.
+static atomic_int rplay_log_mask = CHIAKI_LOG_ERROR | CHIAKI_LOG_WARNING | CHIAKI_LOG_INFO;
+
+void rplay_set_log_mask(int mask)
+{
+	atomic_store(&rplay_log_mask, mask & CHIAKI_LOG_ALL);
+}
+
 static void rplay_init_log(ChiakiLog *log)
 {
-	chiaki_log_init(log, CHIAKI_LOG_ALL & ~CHIAKI_LOG_VERBOSE, chiaki_log_cb_print, NULL);
+	chiaki_log_init(log, (uint32_t)atomic_load(&rplay_log_mask), chiaki_log_cb_print, NULL);
 }
 
 static char *rplay_strdup_or_empty(const char *s)

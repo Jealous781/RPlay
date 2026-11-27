@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MIC_FRAME_SAMPLES,
+  MicCapturer,
   MicFrameBatcher,
   resampleFloatToInt1648k,
 } from './mic';
@@ -38,5 +39,43 @@ describe('Mic resampler and 10 ms frame batcher', () => {
     const view0 = new Int16Array(emitted[0].buffer, emitted[0].byteOffset, MIC_FRAME_SAMPLES);
     expect(view0[0]).toBe(42);
     expect(view0[300]).toBe(99);
+  });
+});
+
+describe('MicCapturer cleanup', () => {
+  function fakeStream() {
+    const track = { stopped: false, stop() { this.stopped = true; } };
+    return { track, stream: { getTracks: () => [track] } as unknown as MediaStream };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('releases the microphone when audio setup fails', async () => {
+    const { track, stream } = fakeStream();
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => stream } });
+    vi.stubGlobal('AudioContext', class {
+      constructor() {
+        throw new Error('sample rate not supported');
+      }
+    });
+    const mic = new MicCapturer(() => {});
+    await expect(mic.start()).rejects.toThrow('sample rate not supported');
+    expect(track.stopped).toBe(true);
+  });
+
+  it('releases the microphone when stopped while permission is pending', async () => {
+    const { track, stream } = fakeStream();
+    let grant: (s: MediaStream) => void = () => {};
+    vi.stubGlobal('navigator', {
+      mediaDevices: { getUserMedia: () => new Promise<MediaStream>((resolve) => (grant = resolve)) },
+    });
+    const mic = new MicCapturer(() => {});
+    const started = mic.start();
+    mic.stop();
+    grant(stream);
+    await started;
+    expect(track.stopped).toBe(true);
   });
 });

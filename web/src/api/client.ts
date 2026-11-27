@@ -144,6 +144,14 @@ export class ApiClient {
     return this.request<SessionInfo[]>('/api/sessions');
   }
 
+  /** Saves one profile without touching others; returns the full list. */
+  saveProfile(profile: ControllerProfile): Promise<ControllerProfile[]> {
+    return this.request<ControllerProfile[]>(`/api/profiles/${encodeURIComponent(profile.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(profile),
+    });
+  }
+
   listProfiles(): Promise<ControllerProfile[]> {
     return this.request<ControllerProfile[]>('/api/profiles');
   }

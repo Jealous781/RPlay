@@ -232,8 +232,10 @@ export class GamepadPoller {
   }
 
   setProfile(id: string, profile: ControllerProfile): void {
+    if (this.profiles.get(id) === profile) return;
     this.profiles.set(id, profile);
-    this.lastConnectedSignature = '';
+    // Listeners only hear about it when what they display changes. Notifying
+    // unconditionally let a listener that applies profiles re-enter forever.
     this.syncConnectedList();
   }
 
@@ -400,7 +402,9 @@ export class GamepadPoller {
 
   private syncConnectedList(): void {
     const connected = this.getConnectedControllers();
-    const sig = connected.map((c) => `${c.index}:${c.id}`).join('|');
+    const sig = connected
+      .map((c) => `${c.index}:${c.id}:${c.profile.id}:${c.profile.kind}:${c.profile.name}`)
+      .join('|');
     if (sig !== this.lastConnectedSignature) {
       this.lastConnectedSignature = sig;
       this.options.onControllersChange?.(connected);

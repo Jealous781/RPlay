@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type {
     ConsoleRecord,
     ConsoleStreamStats,
@@ -240,6 +241,11 @@
     });
 
     activeSession = session;
+    if (untrack(() => mediaUnlocked)) {
+      // Reconnect: the user already tapped to start, so this session gets the
+      // same unmuted playback and screen wake lock without a second tap.
+      session.unlockMedia();
+    }
     onSetFrameSink((frame: Uint8Array) => {
       if (activeSession === session) {
         session.sendInput(frame);
@@ -270,6 +276,14 @@
     }, 1000);
     return () => clearInterval(interval);
   });
+
+  // The keyboard drives the controller only while the stream itself has focus:
+  // overlays with buttons or text fields need Enter, Space and typing back.
+  $effect(() => {
+    const capture = mediaUnlocked && !sessionBlocked && !pinPrompt && !keyboardOpen;
+    inputManager.setKeyboardCaptureActive(capture);
+  });
+  $effect(() => () => inputManager.setKeyboardCaptureActive(false));
 
   // Persist screen touchpad preference cleanly
   $effect(() => {

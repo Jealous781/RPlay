@@ -262,6 +262,11 @@ function findStartCodeOffset(data: Uint8Array, from: number): number {
   return -1;
 }
 
+// Deltas queued in the decoder beyond this mean it is falling behind.
+const MAX_DECODE_QUEUE = 3;
+// Minimum spacing between keyframe requests.
+const KEYFRAME_REQUEST_INTERVAL_MS = 500;
+
 export interface HevcVideoRendererOptions {
   hdr: boolean;
   onRequestKeyframe?: () => void;
@@ -279,6 +284,12 @@ export class HevcVideoRenderer {
   private configuredCodec = '';
   private waitingForKeyframe = true;
   private closed = false;
+  // Frame ID of the last frame handed to the decoder path, to spot gaps.
+  private lastFrameId: number | null = null;
+  // Frames are decoded strictly in arrival order, even while configuring the
+  // decoder awaits; a delta decoded ahead of its keyframe corrupts the picture.
+  private queue: Promise<void> = Promise.resolve();
+  private lastKeyframeRequestAt = -Infinity;
 
   private bytesReceivedSincePoll = 0;
   private framesDecodedSincePoll = 0;
@@ -301,16 +312,42 @@ export class HevcVideoRenderer {
     );
   }
 
-  async pushPacket(raw: ArrayBuffer | Uint8Array): Promise<void> {
-    if (this.closed) return;
+  /** Accepts one DataChannel packet. The returned promise settles once any completed frame was handled. */
+  pushPacket(raw: ArrayBuffer | Uint8Array): Promise<void> {
+    if (this.closed) return Promise.resolve();
 
     const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
     this.bytesReceivedSincePoll += bytes.byteLength;
 
     const frame = this.reassembler.pushPacket(bytes);
-    if (!frame) return;
+    if (!frame) return this.queue;
 
+    // A missing frame ID means a frame was dropped (by the server under
+    // backpressure, or never completed). Every later delta depends on it.
+    if (this.lastFrameId !== null && frame.frameId !== ((this.lastFrameId + 1) & 0xffff)) {
+      this.awaitKeyframe();
+    }
+    this.lastFrameId = frame.frameId;
+
+    this.queue = this.queue.then(() => this.decodeFrame(frame)).catch(() => {});
+    return this.queue;
+  }
+
+  /** Drops deltas until the next keyframe and asks the console for one. */
+  private awaitKeyframe(): void {
+    this.waitingForKeyframe = true;
+    // The console takes a moment to answer; asking repeatedly only adds load.
+    const now = performance.now();
+    if (now - this.lastKeyframeRequestAt >= KEYFRAME_REQUEST_INTERVAL_MS) {
+      this.lastKeyframeRequestAt = now;
+      this.options.onRequestKeyframe?.();
+    }
+  }
+
+  private async decodeFrame(frame: ReassembledVideoFrame): Promise<void> {
+    if (this.closed) return;
     if (this.waitingForKeyframe && !frame.isKeyframe) {
+      this.awaitKeyframe();
       return;
     }
 
@@ -326,7 +363,8 @@ export class HevcVideoRenderer {
 
     if (frame.isKeyframe) {
       const targetCodec = extractHevcCodecStringFromAnnexB(frame.data, frame.hdr);
-      if (targetCodec !== this.configuredCodec && this.decoder) {
+      const decoder = this.decoder;
+      if (decoder && (targetCodec !== this.configuredCodec || decoder.state !== 'configured')) {
         const config: VideoDecoderConfig = {
           codec: targetCodec,
           optimizeForLatency: true,
@@ -341,8 +379,8 @@ export class HevcVideoRenderer {
             this.stop();
             return;
           }
-          if (this.closed || !this.decoder) return;
-          this.decoder.configure(config);
+          if (this.closed || this.decoder !== decoder || decoder.state === 'closed') return;
+          decoder.configure(config);
           this.configuredCodec = targetCodec;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -355,11 +393,14 @@ export class HevcVideoRenderer {
     }
 
     if (!this.decoder || this.decoder.state !== 'configured') {
+      this.awaitKeyframe();
       return;
     }
 
-    // Backpressure guard if decoder queues too many frames
-    if (!frame.isKeyframe && this.decoder.decodeQueueSize > 3) {
+    // Backpressure: the decoder is falling behind. Skipping a delta breaks the
+    // reference chain, so skip until the next keyframe instead.
+    if (!frame.isKeyframe && this.decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
+      this.awaitKeyframe();
       return;
     }
 
@@ -371,8 +412,7 @@ export class HevcVideoRenderer {
       });
       this.decoder.decode(chunk);
     } catch {
-      this.waitingForKeyframe = true;
-      this.options.onRequestKeyframe?.();
+      this.awaitKeyframe();
     }
   }
 
@@ -395,6 +435,7 @@ export class HevcVideoRenderer {
     this.reassembler.reset();
     this.configuredCodec = '';
     this.waitingForKeyframe = true;
+    this.lastFrameId = null;
     if (this.decoder && this.decoder.state !== 'closed') {
       try {
         this.decoder.close();
@@ -425,8 +466,11 @@ export class HevcVideoRenderer {
         }
       },
       error: () => {
-        this.waitingForKeyframe = true;
-        this.options.onRequestKeyframe?.();
+        // A decoder that reported an error is closed and cannot be reused.
+        // Forget its configuration so the next keyframe configures a new one.
+        this.decoder = null;
+        this.configuredCodec = '';
+        this.awaitKeyframe();
       },
     });
   }

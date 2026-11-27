@@ -118,6 +118,7 @@ func NewHandler(opts Options) http.Handler {
 	mux.HandleFunc("POST /api/consoles/{id}/awake", s.handleEnsureAwake)
 	mux.HandleFunc("GET /api/profiles", s.handleListProfiles)
 	mux.HandleFunc("PUT /api/profiles", s.handleReplaceProfiles)
+	mux.HandleFunc("PUT /api/profiles/{id}", s.handleUpsertProfile)
 	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	mux.HandleFunc("GET /ws/session/{id}", s.handleSessionWS)
 	mux.HandleFunc("GET /", s.handleStatic)
@@ -526,6 +527,27 @@ func (s *server) handleReplaceProfiles(w http.ResponseWriter, r *http.Request) {
 		updated = []protocol.ControllerProfile{}
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+// handleUpsertProfile saves a single controller profile and returns the full list.
+func (s *server) handleUpsertProfile(w http.ResponseWriter, r *http.Request) {
+	var profile protocol.ControllerProfile
+	if !readJSON(w, r, &profile) {
+		return
+	}
+	id := r.PathValue("id")
+	if profile.ID == "" {
+		profile.ID = id
+	}
+	if profile.ID != id {
+		writeError(w, http.StatusBadRequest, "profile id does not match the URL")
+		return
+	}
+	if err := s.opts.Store.UpsertProfile(profile); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save profile: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.opts.Store.ListProfiles())
 }
 
 func (s *server) handleStatic(w http.ResponseWriter, r *http.Request) {

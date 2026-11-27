@@ -1,6 +1,5 @@
 [Unit]
 Description=RPlay PlayStation Remote Play Server
-Documentation=https://github.com/dom/RPlay
 After=network-online.target tailscaled.service
 Wants=network-online.target
 
