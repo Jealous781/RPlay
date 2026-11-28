@@ -1,6 +1,6 @@
 # RPlay
 
-**Self-hosted, Tailscale Serve–native PlayStation 4 & PlayStation 5 Remote Play server and Progressive Web App (PWA).**
+**Self-hosted, Tailscale-native PlayStation 4 & PlayStation 5 Remote Play server and Progressive Web App (PWA).**
 
 RPlay bridges your local PS4/PS5 directly to any modern browser over a **zero-transcode WebRTC pipeline** (`libchiaki` → Pion WebRTC v4), exposing a clean HTTPS PWA over **Tailscale Serve** (`https://<host>.<tailnet>.ts.net`) with first-class support for **iOS Safari PWA + Backbone One**, **MFi**, **XInput**, **DInput** (`SDL_GameControllerDB`), **Nintendo**, and **Sony DualShock 4 / DualSense** (including Desktop Chromium **WebHID**).
 
@@ -12,9 +12,9 @@ RPlay bridges your local PS4/PS5 directly to any modern browser over a **zero-tr
 
 - **Zero-Transcode Media Pipeline:** Streams native PS4/PS5 H.264 NAL units and raw 48 kHz stereo Opus packets (`ChiakiAudioSink`) directly into WebRTC RTP with minimal CPU overhead and sub-frame bridge latency, plus optional PS5 **HEVC (`H.265`) / 10-bit HDR10** via chunked binary `"video"` DataChannel → WebCodecs `VideoDecoder`, **Browser Mic Passthrough** (`"mic"` DataChannel → `ChiakiOpusEncoder`), and **Vibration / PS5 Audio-Haptics** (`haptics_sink` → WebHID / Gamepad rumble).
 - **iOS Safari & Hardware Decoder Hardened:** Automatically caches H.264 SPS/PPS parameter sets and prepends them before IDR keyframes (`H264Processor`), implements synchronous gesture-bound `AudioContext` / `<video playsinline>` unlock, and activates Screen Wake Lock.
-- **Tailscale Serve & Embedded `tsnet` Native:**
-  - **Host `tailscale serve` (default):** Auto-detects the host's `100.x.x.x` Tailscale IP via `/var/run/tailscale/tailscaled.sock` (`GET /localapi/v0/status`) or `100.64.0.0/10` network interfaces, and trusts `Tailscale-User-*` Serve headers strictly from loopback (`127.0.0.1` / `::1`).
-  - **Embedded `--tsnet` mode:** Boots a dedicated Tailscale node directly inside RPlay (`https://rplay.<tailnet>.ts.net`), terminates automatic Let's Encrypt HTTPS on `:443`, binds WebRTC ICE directly over `tsnet.ListenPacket` / `tsnet.Listen`, and resolves peer identities cryptographically via `LocalClient.WhoIs` — zero host `tailscaled` daemon required.
+- **Embedded `tsnet` & Tailscale Serve Native:**
+  - **Embedded `--tsnet` mode (recommended):** Boots a dedicated Tailscale node directly inside RPlay (`https://rplay.<tailnet>.ts.net`), terminates automatic Let's Encrypt HTTPS on `:443`, binds WebRTC ICE directly over `tsnet.ListenPacket` / `tsnet.Listen`, and resolves peer identities cryptographically via `LocalClient.WhoIs` — zero host `tailscaled` daemon required.
+  - **Host `tailscale serve`:** Auto-detects the host's `100.x.x.x` Tailscale IP via `/var/run/tailscale/tailscaled.sock` (`GET /localapi/v0/status`) or `100.64.0.0/10` network interfaces, and trusts `Tailscale-User-*` Serve headers strictly from loopback (`127.0.0.1` / `::1`).
   - Advertises the Tailscale IP in Pion `NAT1To1IPs` over single multiplexed ports (`41642/udp`, `41643/tcp`) so WebRTC media flows directly across WireGuard without public STUN/TURN servers, with optional `RPLAY_ALLOWED_USERS` allowlist enforcement.
 - **20-Second Disconnect Grace Window:** Survives iOS PWA backgrounding and Wi-Fi ↔ 5G transitions by zeroing controller inputs immediately while keeping the PlayStation session alive. The browser resumes its own session on a new WebSocket and restarts ICE on the same PeerConnection, so controller, rumble and video channels come back with it.
 - **Wake & Play with Live Status:** The dashboard shows each console's current power state and who is streaming it. Pressing Play on a console in rest mode wakes it, waits until it is ready, then connects. Consoles are probed by address as well as by broadcast, so they are found across subnets and keep their pairing when their IP changes.
@@ -24,7 +24,7 @@ RPlay bridges your local PS4/PS5 directly to any modern browser over a **zero-tr
 - **Phone Gyro, Fullscreen & Update Prompt:** The side rails have **GYRO** (use the phone's motion sensors as the controller gyro; experimental) and **FULL** (browser fullscreen, where supported). An installed PWA that outlives a server upgrade offers to reload instead of running stale code.
 - **One Owner per Console:** A second device that presses Play is told who is streaming and has to choose **Take Over**; the first device is told the session moved instead of fighting for it.
 - **Universal Controller Engine:**
-  - **Backbone One & MFi (Day-1 iOS PWA Target):** Built-in chord preset (`Medium Home` `0.2–0.85s` → PS Button, `Long Home` `>= 0.85s` → Hold PS Button, `Medium Capture` `0.2–0.85s` → Touchpad Click, `Long Capture` `>= 0.85s` → Share/Create, `Options + Capture` → PS Home fallback, short taps `< 0.2s` ignored), a toggleable **Full-Screen Virtual Touchpad** (`TOUCH`, default ON on touchscreens), and auto-dimming 16:9 side-margin touch rails (`PillarboxControls`).
+  - **Backbone One & MFi:** Built-in chord preset (`Medium Home` `0.2–0.85s` → PS Button, `Long Home` `>= 0.85s` → Hold PS Button, `Medium Capture` `0.2–0.85s` → Touchpad Click, `Long Capture` `>= 0.85s` → Share/Create, `Options + Capture` → PS Home fallback, short taps `< 0.2s` ignored), a toggleable **Full-Screen Virtual Touchpad** (`TOUCH`, default ON on touchscreens), and auto-dimming 16:9 side-margin touch rails (`PillarboxControls`).
   - **Nintendo (Switch Pro / Joy-Con):** Automatic VID `0x057e` detection and positional vs. labeled face-button swap toggle.
   - **DInput & Generic Pads:** Built-in `SDL_GameControllerDB` parser, VID/PID matching (Chromium & Firefox ID formats), radial deadzones, response curves (`linear`, `precise`, `aggressive`), and an interactive browser remapper.
   - **Sony DualSense / DS4 & Switch Pro WebHID:** Opt-in Desktop Chromium WebHID drivers for native 2-point touchpad, 6-axis IMU, PS/MicMute capture, rumble, DualSense lightbar, and adaptive trigger reports.
@@ -77,7 +77,28 @@ RPlay builds `libchiaki` from the `third_party/chiaki-ng` git submodule. Clone w
 git submodule update --init --recursive
 ```
 
-### Option 1: Docker Compose + Tailscale Serve (Recommended)
+### Option 1: Embedded `tsnet` (Recommended)
+
+Run RPlay as its own standalone Tailscale node: automatic HTTPS TLS on `:443`, WebRTC over `tsnet`, and `WhoIs` identity checks — no host Tailscale CLI or `tailscale serve` required.
+
+```bash
+# Build the image once
+docker build -t rplay:dev .
+
+# Headless container enrollment with a Tailscale auth key.
+# Omit TS_AUTHKEY to print an interactive auth URL in the logs instead.
+docker run -d --name rplay --restart unless-stopped \
+  --network host \
+  -v "$(pwd)/data:/data" \
+  -e RPLAY_TSNET=true \
+  -e RPLAY_TSNET_HOSTNAME=rplay \
+  -e TS_AUTHKEY="tskey-auth-..." \
+  rplay:dev
+```
+
+Open `https://rplay.<tailnet>.ts.net`. Add `-e RPLAY_ALLOWED_USERS="you@example.com"` to limit access to specific tailnet identities.
+
+### Option 2: Docker Compose + Host `tailscale serve`
 
 Host networking (`network_mode: host`) is used so RPlay can run PlayStation LAN broadcast discovery (`UDP 987 / 9302`) and bind WebRTC ICE mux ports directly alongside Tailscale.
 
@@ -90,21 +111,6 @@ docker compose up -d --build
 ```
 
 > **Access control:** By default any identified user on your tailnet can use RPlay, and requests without a Tailscale identity (including Tailscale Funnel traffic) are rejected. Edit [docker-compose.yml](docker-compose.yml) to set `RPLAY_ALLOWED_USERS: "you@example.com"` so only your own identity is accepted.
-
-### Option 2: Embedded `tsnet` (Zero Host Tailscale CLI)
-
-Run RPlay as its own standalone Tailscale node with built-in HTTPS TLS (`:443`), WebRTC-over-`tsnet`, and `WhoIs` auth:
-
-```bash
-# Headless container enrollment with a Tailscale Auth Key (or omit TS_AUTHKEY to print an interactive auth URL)
-docker run -d --name rplay --restart unless-stopped \
-  --network host \
-  -v "$(pwd)/data:/data" \
-  -e RPLAY_TSNET=true \
-  -e RPLAY_TSNET_HOSTNAME=rplay \
-  -e TS_AUTHKEY="tskey-auth-..." \
-  rplay:dev
-```
 
 ### Option 3: Native Linux + `systemd`
 
@@ -233,7 +239,6 @@ RPlay is licensed under the AGPL, which asks you to offer the source of what you
 
 ## Further Documentation
 
-- [PLAN.md](PLAN.md) — Architectural decisions, 5-phase roadmap, and verification status
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Media pipeline, 42-byte binary frame spec, REST/WS/DataChannel protocols, and port reference
 - [AGENTS.md](AGENTS.md) — Developer & AI agent guide, build commands, and strict invariants
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow and hardware test checklist

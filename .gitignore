@@ -25,3 +25,8 @@ web/.svelte-kit/
 .DS_Store
 Thumbs.db
 *.swp
+
+# Local planning notes & agent state (not part of the published repo)
+/PLAN.md
+/REVIEW.md
+.claude/
