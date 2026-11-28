@@ -204,6 +204,14 @@ func (c *e2eClient) wake() {
 	}
 }
 
+// videoPackets reads the counter safely; the Pion onTrack goroutine increments
+// it while the test goroutine is running.
+func (c *e2eClient) videoPackets() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.videoRTP
+}
+
 // dial opens a new signaling WebSocket and starts reading from it.
 func (c *e2eClient) dial() {
 	c.t.Helper()
@@ -409,7 +417,7 @@ func TestSignalingEndToEnd(t *testing.T) {
 
 	// It reconnects and resumes with its session ID: no new offer, same media.
 	second.statuses = nil
-	packetsBefore := second.videoRTP
+	packetsBefore := second.videoPackets()
 	second.dial()
 	second.send(map[string]any{"type": "resume", "sessionId": "not-mine"})
 	second.waitFor(`"superseded" for a wrong session ID`, second.sawStatus("superseded"))
@@ -441,7 +449,7 @@ func TestLoginPINEndToEnd(t *testing.T) {
 	client.waitFor("a login PIN request", client.sawControl("loginPinRequest", func(m map[string]any) bool {
 		return m["incorrect"] == false
 	}))
-	if client.videoRTP != 0 {
+	if client.videoPackets() != 0 {
 		t.Fatalf("video arrived before the PIN was entered")
 	}
 
