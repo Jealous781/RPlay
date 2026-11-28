@@ -8,6 +8,7 @@
     SessionInfo,
     StreamSettings,
   } from '../api/types';
+  import { runNetworkTest, type NetworkTestResult } from '../stream/network_test';
 
   interface ActiveControllerInfo {
     id: string;
@@ -73,6 +74,39 @@
   let actionNotice = $state<string | null>(null);
   let bannerDismissed = $state(false);
   let showIosInstallBanner = $state(false);
+
+  let networkTest = $state<{
+    running: boolean;
+    result: NetworkTestResult | null;
+    error: string | null;
+  } | null>(null);
+
+  async function handleNetworkTest(): Promise<void> {
+    if (networkTest?.running) return;
+    networkTest = { running: true, result: null, error: null };
+    try {
+      const result = await runNetworkTest(streamSettings.bitrate);
+      networkTest = { running: false, result, error: null };
+    } catch (err) {
+      networkTest = {
+        running: false,
+        result: null,
+        error: err instanceof Error ? err.message : 'Connection test failed',
+      };
+    }
+  }
+
+  function networkVerdictLabel(verdict: NetworkTestResult['verdict']): string {
+    if (verdict === 'good') return 'Good';
+    if (verdict === 'fair') return 'Fair';
+    return 'Poor';
+  }
+
+  function networkVerdictClass(verdict: NetworkTestResult['verdict']): string {
+    if (verdict === 'good') return 'text-emerald-300';
+    if (verdict === 'fair') return 'text-amber-300';
+    return 'text-rose-300';
+  }
 
   $effect(() => {
     if (typeof window === 'undefined') return;
@@ -335,7 +369,7 @@
     {/if}
 
     <!-- Controller Status Chip + Stream Quality Settings Bar -->
-    <section class="grid gap-3 lg:grid-cols-[1fr_auto]">
+    <section class="grid gap-3 lg:grid-cols-[1fr_auto_auto]">
       <div class="flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-slate-900/50 px-4 py-3">
         <div class="flex items-center gap-1.5">
           <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">Res</span>
@@ -476,6 +510,43 @@
           {activeController ? 'Configure' : 'Touch settings'}
         </span>
       </button>
+
+      <!-- Idle Connection Test (server ⇄ this device) -->
+      <div
+        class="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-slate-900/50 px-4 py-3"
+        title="Tests latency and download speed to this device. The console → server leg is measured in-stream with TEST."
+      >
+        <div class="min-w-0">
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Connection</div>
+          {#if networkTest?.running}
+            <div class="text-xs font-semibold text-white">Testing…</div>
+            <div class="text-[11px] text-slate-400">Latency and download</div>
+          {:else if networkTest?.result}
+            <div class="text-xs font-semibold {networkVerdictClass(networkTest.result.verdict)}">
+              {networkVerdictLabel(networkTest.result.verdict)}
+            </div>
+            <div class="text-[11px] text-slate-400">
+              {networkTest.result.rttMs} ms · {networkTest.result.mbps} Mbps
+            </div>
+          {:else if networkTest?.error}
+            <div class="text-xs font-semibold text-rose-300">Test failed</div>
+            <div class="truncate text-[11px] text-slate-400" title={networkTest.error}>
+              {networkTest.error}
+            </div>
+          {:else}
+            <div class="text-xs font-semibold text-white">Server ⇄ this device</div>
+            <div class="text-[11px] text-slate-400">Latency &amp; download when idle</div>
+          {/if}
+        </div>
+        <button
+          type="button"
+          disabled={networkTest?.running}
+          onclick={handleNetworkTest}
+          class="shrink-0 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+        >
+          {networkTest?.running ? '…' : networkTest?.result ? 'Retest' : 'Test'}
+        </button>
+      </div>
     </section>
 
     {#if errorMessage}

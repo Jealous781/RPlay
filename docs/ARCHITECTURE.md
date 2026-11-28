@@ -121,6 +121,7 @@ Used identically by Go ([internal/protocol/types.go](internal/protocol/types.go)
 | Method & Path | Purpose |
 | :--- | :--- |
 | `GET /api/health` | Returns server status, version, active engine (`chiaki-ng` or `mock`), Tailscale detection/user identity, the license and source-code URL (AGPL §13), and `build`, a fingerprint of the served web app that open pages compare against to detect an upgrade. |
+| `GET /api/speedtest` | Streams `bytes` (0–32 MiB, default 0) of zeroes with `Cache-Control: no-store`; the dashboard's idle connection test uses it to measure server ↔ device latency and download throughput. |
 | `GET /api/psn/account` | Returns the saved 8-byte Base64 PSN Account ID from `psn.json` (or falls back to any paired console record). |
 | `DELETE /api/psn/account` | Clears the saved PSN Account ID (`psn.json`). |
 | `GET /api/psn/login-url` | Returns Sony's official Remote Play OAuth authorize URL for PlayStation Sign-In. |

@@ -21,6 +21,7 @@ RPlay bridges your local PS4/PS5 directly to any modern browser over a **zero-tr
 - **Console Login PIN:** A passcode-protected PlayStation profile prompts for its PIN in the browser instead of failing.
 - **Type from Your Device (optional):** With **Typing: This device** selected, text fields on the console are filled from your phone or desktop keyboard.
 - **Both Legs in the HUD:** Alongside the browser's own WebRTC figures, the HUD shows packet loss, lost frames and bitrate for the console → server leg, which tells a LAN problem from a tailnet one.
+- **Connection Test:** A one-tap test in the session rail samples both legs for a few seconds and reports latency, packet loss, jitter and throughput for console → server and server → device, then grades the link and names the bottleneck leg. The dashboard also has an idle **server ↔ device** test that measures latency and download throughput against the selected bitrate before starting a stream.
 - **Phone Gyro, Fullscreen & Update Prompt:** The side rails have **GYRO** (use the phone's motion sensors as the controller gyro; experimental) and **FULL** (browser fullscreen, where supported). An installed PWA that outlives a server upgrade offers to reload instead of running stale code.
 - **One Owner per Console:** A second device that presses Play is told who is streaming and has to choose **Take Over**; the first device is told the session moved instead of fighting for it.
 - **Universal Controller Engine:**

@@ -23,6 +23,7 @@
     onToggleFullscreen: () => void | Promise<void>;
     onToggleMotion: () => void | Promise<void>;
     onToggleRails: () => void;
+    onRunConnectionTest: () => void;
     onOpenControllerModal: () => void;
     onDisconnect: () => void;
     onSleep: () => void;
@@ -48,6 +49,7 @@
     onToggleFullscreen,
     onToggleMotion,
     onToggleRails,
+    onRunConnectionTest,
     onOpenControllerModal,
     onDisconnect,
     onSleep,
@@ -337,6 +339,18 @@
       title="Toggle Microphone Passthrough"
     >
       <span>{micMuted ? 'MIC OFF' : 'MIC ON'}</span>
+    </button>
+
+    <button
+      type="button"
+      onclick={() => {
+        bumpActivity();
+        onRunConnectionTest();
+      }}
+      class="flex h-10 w-full items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[10px] font-semibold text-slate-300 transition hover:border-cyan-400/40 hover:bg-cyan-500/15 hover:text-cyan-200 active:scale-95"
+      title="Test latency and throughput between the console and this device"
+    >
+      TEST
     </button>
 
     <div class="grid w-full grid-cols-2 gap-1">

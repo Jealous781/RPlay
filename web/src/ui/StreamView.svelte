@@ -16,6 +16,13 @@
   import ScreenTouchpad from '../input/touch/ScreenTouchpad.svelte';
   import VirtualDualSense from '../input/touch/VirtualDualSense.svelte';
   import { StreamSession } from '../stream/client';
+  import {
+    summarizeConnection,
+    type ConnectionBottleneck,
+    type ConnectionSample,
+    type ConnectionTestReport,
+    type ConnectionVerdict,
+  } from '../stream/connection_test';
 
   interface ActiveControllerInfo {
     id: string;
@@ -127,6 +134,17 @@
   // Console → server statistics relayed over the control channel.
   let consoleStats = $state<ConsoleStreamStats | null>(null);
 
+  // A short two-leg speed/latency test, started from the session rail.
+  const CONNECTION_TEST_MS = 6_000;
+  interface ConnectionTestState {
+    running: boolean;
+    startedAt: number;
+    samples: ConnectionSample[];
+    report: ConnectionTestReport | null;
+  }
+  let connectionTest = $state<ConnectionTestState | null>(null);
+  let connectionTestTimer: ReturnType<typeof setTimeout> | null = null;
+
   // Set while the console is waiting for its profile's login passcode.
   let pinPrompt = $state<{ incorrect: boolean } | null>(null);
   let pinValue = $state('');
@@ -199,6 +217,7 @@
     statusMessage = null;
     micMuted = true;
     consoleStats = null;
+    closeConnectionTest();
     pinPrompt = null;
     keyboardOpen = false;
     keyboardText = '';
@@ -222,6 +241,7 @@
         },
         onStats: (nextStats: StreamStats) => {
           stats = nextStats;
+          sampleConnectionTest();
         },
         onControl: (msg: ControlServerMessage) => {
           switch (msg.type) {
@@ -235,6 +255,7 @@
               break;
             case 'stats':
               consoleStats = msg;
+              sampleConnectionTest();
               break;
             default:
               inputManager.handleControlMessage(msg);
@@ -378,7 +399,10 @@
   });
 
   // Leaving the stream ends layout editing; the layout itself is already saved.
-  $effect(() => () => stopPadEditing());
+  $effect(() => () => {
+    stopPadEditing();
+    stopConnectionTestTimer();
+  });
 
   function handleToggleScreenTouchpad(): void {
     const next = !screenTouchpad;
@@ -444,6 +468,79 @@
 
   function handleTakeOver(): void {
     activeSession?.takeOver();
+  }
+
+  function sampleConnectionTest(): void {
+    if (!connectionTest?.running) return;
+    connectionTest.samples.push({
+      atMs: performance.now(),
+      client: { ...stats },
+      console: consoleStats ? { ...consoleStats } : null,
+    });
+  }
+
+  function stopConnectionTestTimer(): void {
+    if (connectionTestTimer !== null) {
+      clearTimeout(connectionTestTimer);
+      connectionTestTimer = null;
+    }
+  }
+
+  function startConnectionTest(): void {
+    stopConnectionTestTimer();
+    connectionTest = { running: true, startedAt: performance.now(), samples: [], report: null };
+    sampleConnectionTest();
+    connectionTestTimer = setTimeout(() => {
+      connectionTestTimer = null;
+      finishConnectionTest();
+    }, CONNECTION_TEST_MS);
+  }
+
+  function finishConnectionTest(): void {
+    if (!connectionTest) return;
+    const durationSec = Math.max(1, (performance.now() - connectionTest.startedAt) / 1000);
+    connectionTest = {
+      ...connectionTest,
+      running: false,
+      report: summarizeConnection(connectionTest.samples, durationSec),
+    };
+  }
+
+  function closeConnectionTest(): void {
+    stopConnectionTestTimer();
+    connectionTest = null;
+  }
+
+  function verdictClass(verdict: ConnectionVerdict): string {
+    if (verdict === 'good') return 'border-emerald-400/40 bg-emerald-500/10 text-emerald-200';
+    if (verdict === 'fair') return 'border-amber-400/40 bg-amber-500/10 text-amber-200';
+    if (verdict === 'poor') return 'border-rose-400/40 bg-rose-500/10 text-rose-200';
+    return 'border-white/10 bg-white/5 text-slate-300';
+  }
+
+  function legClass(verdict: ConnectionVerdict | null): string {
+    if (verdict === 'good') return 'text-emerald-300';
+    if (verdict === 'fair') return 'text-amber-300';
+    if (verdict === 'poor') return 'text-rose-300';
+    return 'text-slate-400';
+  }
+
+  function verdictLabel(verdict: ConnectionVerdict): string {
+    if (verdict === 'good') return 'Good';
+    if (verdict === 'fair') return 'Fair';
+    if (verdict === 'poor') return 'Poor';
+    return 'Not enough data';
+  }
+
+  function bottleneckLabel(bottleneck: ConnectionBottleneck): string {
+    if (bottleneck === 'console') return 'Console leg';
+    if (bottleneck === 'network') return 'Device leg';
+    if (bottleneck === 'balanced') return 'Balanced';
+    return 'Console stats unavailable';
+  }
+
+  function formatMbps(kbps: number): string {
+    return `${(kbps / 1000).toFixed(1)} Mbps`;
   }
 
   function submitPin(e: SubmitEvent): void {
@@ -860,8 +957,134 @@
     onToggleMicMute={handleToggleMicMute}
     onToggleFullscreen={handleToggleFullscreen}
     onToggleMotion={handleToggleMotion}
+    onRunConnectionTest={startConnectionTest}
     {onOpenControllerModal}
     onDisconnect={handleDisconnect}
     onSleep={handleSleep}
   />
+
+  <!-- Connection Test: console → server → this device -->
+  {#if connectionTest}
+    <div
+      class="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="connection-test-title"
+    >
+      <div class="w-full max-w-sm rounded-2xl border border-cyan-400/30 bg-slate-950 p-4 shadow-2xl">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h3 id="connection-test-title" class="text-base font-bold text-white">Connection Test</h3>
+            <p class="text-[11px] text-slate-400">console → server → this device</p>
+          </div>
+          <button
+            type="button"
+            onclick={closeConnectionTest}
+            aria-label="Close connection test"
+            class="rounded-lg px-2 py-1 text-slate-400 hover:bg-white/10 hover:text-white"
+          >
+            ✕
+          </button>
+        </div>
+
+        {#if connectionTest.running}
+          <div class="mt-5 flex items-center gap-3 text-sm font-semibold text-slate-200">
+            <span class="h-2.5 w-2.5 animate-ping rounded-full bg-cyan-400"></span>
+            Measuring both legs…
+          </div>
+          <p class="mt-2 text-[11px] text-slate-500">
+            Keep the stream running. Latency, loss and throughput are sampled for about six seconds.
+          </p>
+        {:else if connectionTest.report}
+          {@const report = connectionTest.report}
+          <div class="mt-3 rounded-xl border px-3 py-2 {verdictClass(report.verdict)}">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-sm font-bold">{verdictLabel(report.verdict)}</span>
+              <span class="text-[10px] font-semibold uppercase tracking-wide">
+                {bottleneckLabel(report.bottleneck)}
+              </span>
+            </div>
+            <div class="mt-0.5 text-[10px] opacity-80">
+              Combined round trip ≈ {Math.round(
+                report.client.rttMs + (report.console?.rttMs ?? 0),
+              )} ms (excluding encode/decode).
+            </div>
+          </div>
+
+          <div class="mt-2 rounded-xl bg-white/5 p-2.5 text-[11px]">
+            <div class="grid grid-cols-[1fr_auto_auto_auto] items-center gap-x-3 gap-y-1.5">
+              <span></span>
+              <span class="text-right text-[9px] uppercase tracking-wider text-slate-500">RTT</span>
+              <span class="text-right text-[9px] uppercase tracking-wider text-slate-500">Rate</span>
+              <span class="text-right text-[9px] uppercase tracking-wider text-slate-500">Loss</span>
+
+              <span class="text-slate-300">Console → server</span>
+              {#if report.console}
+                <span class="text-right font-mono {legClass(report.consoleVerdict)}">
+                  {report.console.rttMs} ms
+                </span>
+                <span class="text-right font-mono">{formatMbps(report.console.bitrateKbps)}</span>
+                <span class="text-right font-mono {legClass(report.consoleVerdict)}">
+                  {report.console.packetLossPct.toFixed(1)}%
+                </span>
+              {:else}
+                <span class="col-span-3 text-right text-slate-500">unavailable</span>
+              {/if}
+
+              <span class="text-slate-300">Server → device</span>
+              <span class="text-right font-mono {legClass(report.clientVerdict)}">
+                {report.client.rttMs} ms
+              </span>
+              <span class="text-right font-mono">{formatMbps(report.client.bitrateKbps)}</span>
+              <span class="text-right font-mono {legClass(report.clientVerdict)}">
+                {report.client.packetLossPct.toFixed(1)}%
+              </span>
+            </div>
+          </div>
+
+          <p class="mt-2 text-[10px] text-slate-500">
+            {report.samples} samples over {report.durationSec} s · jitter {report.client.jitterMs} ms ·
+            {report.framesLost} frame{report.framesLost === 1 ? '' : 's'} lost
+          </p>
+
+          <div class="mt-3 flex justify-end gap-2">
+            <button
+              type="button"
+              onclick={startConnectionTest}
+              class="rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/10"
+            >
+              Run again
+            </button>
+            <button
+              type="button"
+              onclick={closeConnectionTest}
+              class="rounded-xl bg-cyan-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-cyan-400"
+            >
+              Close
+            </button>
+          </div>
+        {:else}
+          <p class="mt-4 text-[11px] text-slate-400">
+            No samples were collected. Keep the stream running and try again.
+          </p>
+          <div class="mt-3 flex justify-end gap-2">
+            <button
+              type="button"
+              onclick={startConnectionTest}
+              class="rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/10"
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              onclick={closeConnectionTest}
+              class="rounded-xl bg-cyan-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-cyan-400"
+            >
+              Close
+            </button>
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
 </div>

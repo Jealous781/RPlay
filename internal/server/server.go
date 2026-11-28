@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -104,6 +105,7 @@ func NewHandler(opts Options) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/speedtest", s.handleSpeedtest)
 	mux.HandleFunc("GET /api/psn/account", s.handleGetPSNAccount)
 	mux.HandleFunc("DELETE /api/psn/account", s.handleClearPSNAccount)
 	mux.HandleFunc("GET /api/psn/login-url", s.handlePSNLoginURL)
@@ -170,6 +172,43 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		SourceURL: s.opts.SourceURL,
 		Tailscale: ts,
 	})
+}
+
+// speedtestMaxBytes caps a single dashboard speed-test download.
+const speedtestMaxBytes = 32 << 20
+
+// handleSpeedtest streams a capped amount of zeroes so the dashboard can
+// measure the server → device link while no stream is running.
+func (s *server) handleSpeedtest(w http.ResponseWriter, r *http.Request) {
+	n, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("bytes")), 10, 64)
+	if err != nil || n < 0 {
+		n = 0
+	}
+	if n > speedtestMaxBytes {
+		n = speedtestMaxBytes
+	}
+
+	header := w.Header()
+	header.Set("Cache-Control", "no-store")
+	header.Set("Content-Type", "application/octet-stream")
+	header.Set("Content-Length", strconv.FormatInt(n, 10))
+	if n == 0 {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	// The body is never inspected by the client; zeroes keep the test cheap.
+	buf := make([]byte, 64<<10)
+	for n > 0 {
+		chunk := int64(len(buf))
+		if n < chunk {
+			chunk = n
+		}
+		if _, err := w.Write(buf[:chunk]); err != nil {
+			return
+		}
+		n -= chunk
+	}
 }
 
 func (s *server) handleGetPSNAccount(w http.ResponseWriter, _ *http.Request) {
