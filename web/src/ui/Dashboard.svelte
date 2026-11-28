@@ -202,21 +202,10 @@
     }
   }
 
-  function statusLabel(status: ConsoleRecord['status']): string {
-    if (status === 'ready') return 'Ready';
-    if (status === 'standby') return 'Standby';
-    if (status === 'offline') return 'Offline';
-    return 'Unknown';
-  }
-
-  function statusClasses(status: ConsoleRecord['status']): string {
-    if (status === 'ready') {
-      return 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300';
-    }
-    if (status === 'standby') {
-      return 'border-amber-400/35 bg-amber-500/15 text-amber-300';
-    }
-    return 'border-slate-500/35 bg-slate-500/15 text-slate-300';
+  function statusDot(status: ConsoleRecord['status']): string {
+    if (status === 'ready') return 'bg-emerald-400';
+    if (status === 'standby') return 'bg-amber-400';
+    return 'bg-slate-500';
   }
 
   function controllerKindLabel(kind?: ControllerKind): string {
@@ -253,7 +242,7 @@
 <div class="scrollable-panel min-h-[100dvh] w-full overflow-y-auto bg-[#05070d] text-slate-100 safe-inset">
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-5 sm:px-6 lg:px-8">
     <!-- Top Header -->
-    <header class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-slate-900/60 px-4 py-3.5 backdrop-blur-md">
+    <header class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/60 px-4 py-3.5">
       <div class="flex items-center gap-3">
         <img src="/icons/icon.svg" alt="RPlay" class="h-10 w-10 rounded-xl shadow-lg" />
         <div>
@@ -290,7 +279,7 @@
           >
             <span
               class="h-2 w-2 rounded-full {health.tailscale.detected
-                ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
+                ? 'bg-emerald-400'
                 : 'bg-slate-400'}"
             ></span>
             <div class="flex flex-col leading-tight">
@@ -313,7 +302,7 @@
         <button
           type="button"
           onclick={onRefresh}
-          class="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-white/10"
+          class="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-white/10"
         >
           Refresh
         </button>
@@ -324,7 +313,7 @@
     {#if updateAvailable}
       <div
         role="status"
-        class="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/30 bg-emerald-950/50 px-4 py-3 text-sm text-emerald-100"
+        class="flex items-center justify-between gap-3 rounded-xl border border-emerald-400/30 bg-emerald-950/50 px-4 py-3 text-sm text-emerald-100"
       >
         <p>
           <span class="font-semibold text-white">RPlay was updated.</span>
@@ -342,7 +331,7 @@
 
     <!-- iOS Safari PWA Install Banner -->
     {#if showIosInstallBanner && !bannerDismissed}
-      <div class="flex items-center justify-between gap-3 rounded-2xl border border-cyan-400/30 bg-gradient-to-r from-cyan-950/60 to-blue-950/50 px-4 py-3 text-sm text-cyan-100">
+      <div class="flex items-center justify-between gap-3 rounded-xl border border-cyan-500/25 bg-cyan-500/10 px-4 py-3 text-sm text-cyan-100">
         <div class="flex items-center gap-3">
           <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cyan-500/20 text-cyan-300">
             <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -370,9 +359,9 @@
 
     <!-- Controller Status Chip + Stream Quality Settings Bar -->
     <section class="grid gap-3 lg:grid-cols-[1fr_auto_auto]">
-      <div class="flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-slate-900/50 px-4 py-3">
+      <div class="flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-slate-900/50 px-4 py-3">
         <div class="flex items-center gap-1.5">
-          <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">Res</span>
+          <span class="text-xs text-slate-400 mr-1">Res</span>
           {#each resolutions as res}
             <button
               type="button"
@@ -390,7 +379,7 @@
         <div class="h-4 w-px bg-white/10 hidden sm:block"></div>
 
         <div class="flex items-center gap-1.5">
-          <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">FPS</span>
+          <span class="text-xs text-slate-400 mr-1">FPS</span>
           {#each fpsOptions as fps}
             <button
               type="button"
@@ -408,7 +397,7 @@
         <div class="h-4 w-px bg-white/10 hidden sm:block"></div>
 
         <div class="flex flex-wrap items-center gap-1.5">
-          <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">Bitrate</span>
+          <span class="text-xs text-slate-400 mr-1">Bitrate</span>
           {#each bitrateOptions as opt}
             <button
               type="button"
@@ -426,7 +415,7 @@
         <div class="h-4 w-px bg-white/10 hidden sm:block"></div>
 
         <div class="flex flex-wrap items-center gap-1.5">
-          <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">Codec</span>
+          <span class="text-xs text-slate-400 mr-1">Codec</span>
           <button
             type="button"
             onclick={() => (streamSettings = { ...streamSettings, codec: 'h264', hdr: false })}
@@ -466,7 +455,7 @@
         <div class="h-4 w-px bg-white/10 hidden sm:block"></div>
 
         <div class="flex items-center gap-1.5">
-          <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">Typing</span>
+          <span class="text-xs text-slate-400 mr-1">Typing</span>
           <button
             type="button"
             aria-pressed={streamSettings.keyboard}
@@ -485,12 +474,12 @@
       <button
         type="button"
         onclick={onOpenControllerModal}
-        class="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-slate-900/50 px-4 py-3 text-left transition hover:border-cyan-400/40 hover:bg-slate-900/80"
+        class="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/50 px-4 py-3 text-left transition hover:border-cyan-400/40 hover:bg-slate-900/80"
       >
         <div class="flex items-center gap-3">
           <span
             class="h-2.5 w-2.5 rounded-full {activeController
-              ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+              ? 'bg-emerald-400'
               : 'bg-slate-500'}"
           ></span>
           <div>
@@ -513,11 +502,11 @@
 
       <!-- Idle Connection Test (server ⇄ this device) -->
       <div
-        class="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-slate-900/50 px-4 py-3"
+        class="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/50 px-4 py-3"
         title="Tests latency and download speed to this device. The console → server leg is measured in-stream with TEST."
       >
         <div class="min-w-0">
-          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Connection</div>
+          <div class="text-xs font-medium text-slate-400">Connection</div>
           {#if networkTest?.running}
             <div class="text-xs font-semibold text-white">Testing…</div>
             <div class="text-[11px] text-slate-400">Latency and download</div>
@@ -574,7 +563,7 @@
             type="button"
             disabled={discovering}
             onclick={onDiscover}
-            class="inline-flex items-center gap-2 rounded-xl border border-cyan-400/35 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+            class="inline-flex items-center gap-2 rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
           >
             <svg
               class="h-3.5 w-3.5 {discovering ? 'animate-spin' : ''}"
@@ -592,7 +581,7 @@
           <button
             type="button"
             onclick={() => (showManualForm = !showManualForm)}
-            class="rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:bg-white/10"
+            class="rounded-lg border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:bg-white/10"
           >
             {showManualForm ? 'Close Manual IP' : 'Add Manual IP'}
           </button>
@@ -600,7 +589,7 @@
           <button
             type="button"
             onclick={() => onOpenPairing(null)}
-            class="rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-cyan-500/20 transition hover:brightness-110"
+            class="rounded-lg bg-cyan-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400"
           >
             Pair Console
           </button>
@@ -611,7 +600,7 @@
       {#if showManualForm}
         <form
           onsubmit={submitManualConsole}
-          class="grid gap-3 rounded-2xl border border-white/15 bg-slate-900/75 p-4 sm:grid-cols-[1fr_1fr_auto_auto] sm:items-end"
+          class="grid gap-3 rounded-xl border border-white/15 bg-slate-900/75 p-4 sm:grid-cols-[1fr_1fr_auto_auto] sm:items-end"
         >
           <label class="flex flex-col gap-1 text-xs">
             <span class="font-medium text-slate-300">IP Address / Host</span>
@@ -620,7 +609,7 @@
               bind:value={manualHost}
               placeholder="192.168.1.50"
               required
-              class="rounded-xl border border-white/15 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+              class="rounded-lg border border-white/15 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
             />
           </label>
 
@@ -630,7 +619,7 @@
               type="text"
               bind:value={manualName}
               placeholder="Living Room PS5"
-              class="rounded-xl border border-white/15 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+              class="rounded-lg border border-white/15 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
             />
           </label>
 
@@ -638,7 +627,7 @@
             <span class="font-medium text-slate-300">Console</span>
             <select
               bind:value={manualType}
-              class="rounded-xl border border-white/15 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-400 focus:outline-none"
+              class="rounded-lg border border-white/15 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-400 focus:outline-none"
             >
               <option value="PS5">PS5</option>
               <option value="PS4">PS4</option>
@@ -648,7 +637,7 @@
           <button
             type="submit"
             disabled={manualSubmitting}
-            class="rounded-xl bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50"
+            class="rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50"
           >
             {manualSubmitting ? 'Adding...' : 'Add Console'}
           </button>
@@ -663,11 +652,11 @@
       {#if loading}
         <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {#each [1, 2] as _}
-            <div class="h-44 animate-pulse rounded-2xl border border-white/10 bg-slate-900/50"></div>
+            <div class="h-44 animate-pulse rounded-xl border border-white/10 bg-slate-900/50"></div>
           {/each}
         </div>
       {:else if consoles.length === 0}
-        <div class="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-white/15 bg-slate-900/35 px-6 py-12 text-center">
+        <div class="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-white/15 bg-slate-900/35 px-6 py-12 text-center">
           <p class="text-sm font-semibold text-slate-200">No consoles discovered or paired yet</p>
           <p class="max-w-md text-xs text-slate-400">
             Click <strong class="text-cyan-300">Scan LAN</strong> to search your local network, or add your console manually by IP and pair using an 8-digit PIN from PlayStation Remote Play settings.
@@ -677,42 +666,26 @@
         <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {#each consoles as consoleItem (consoleItem.id)}
             {@const liveSession = sessionFor(consoleItem.id)}
-            <article class="flex flex-col justify-between gap-4 rounded-2xl border border-white/10 bg-slate-900/65 p-4 shadow-lg backdrop-blur-md transition hover:border-white/20">
-              <div class="flex flex-col gap-2.5">
-                <div class="flex items-start justify-between gap-2">
-                  <div>
-                    <div class="flex items-center gap-2">
-                      <span class="rounded-md bg-blue-500/20 px-2 py-0.5 text-[10px] font-bold tracking-wider text-blue-300 border border-blue-400/30">
-                        {consoleItem.type}
-                      </span>
-                      <span class="rounded-full border px-2 py-0.5 text-[10px] font-semibold {statusClasses(consoleItem.status)}">
-                        {statusLabel(consoleItem.status)}
-                      </span>
-                      {#if liveSession}
-                        <span
-                          class="rounded-full border px-2 py-0.5 text-[10px] font-semibold {liveSession.attached
-                            ? 'border-fuchsia-400/35 bg-fuchsia-500/15 text-fuchsia-200'
-                            : 'border-amber-400/35 bg-amber-500/15 text-amber-200'}"
-                        >
-                          {sessionLabel(liveSession)}
-                        </span>
-                      {/if}
-                    </div>
-                    <h3 class="mt-2 text-base font-bold text-white">{consoleItem.name}</h3>
-                    <p class="font-mono text-xs text-slate-400">{consoleItem.host}</p>
-                  </div>
-
-                  <span
-                    class="rounded-lg border px-2 py-1 text-[10px] font-semibold {consoleItem.registered
-                      ? 'border-cyan-400/30 bg-cyan-500/10 text-cyan-300'
-                      : 'border-amber-400/30 bg-amber-500/10 text-amber-300'}"
-                  >
-                    {consoleItem.registered ? 'Registered' : 'Unpaired'}
-                  </span>
+            <article class="flex flex-col justify-between gap-4 rounded-xl border border-white/10 bg-slate-900/65 p-4 shadow-lg transition hover:border-white/20">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h3 class="flex items-center gap-2 text-base font-semibold text-white">
+                    <span class="h-2 w-2 rounded-full {statusDot(consoleItem.status)}"></span>
+                    {consoleItem.name}
+                  </h3>
+                  <p class="mt-0.5 text-xs text-slate-400">
+                    {consoleItem.type} · {consoleItem.host}{#if consoleItem.systemVersion} · fw {consoleItem.systemVersion}{/if}
+                  </p>
                 </div>
 
-                {#if consoleItem.systemVersion}
-                  <p class="text-[11px] text-slate-500">Firmware {consoleItem.systemVersion}</p>
+                {#if liveSession}
+                  <span
+                    class="shrink-0 text-[11px] font-medium {liveSession.attached
+                      ? 'text-slate-300'
+                      : 'text-amber-200'}"
+                  >
+                    {sessionLabel(liveSession)}
+                  </span>
                 {/if}
               </div>
 
@@ -721,7 +694,7 @@
                   <button
                     type="button"
                     onclick={() => onPlay(consoleItem)}
-                    class="w-full rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 py-2.5 text-sm font-bold text-white shadow-md shadow-cyan-500/20 transition hover:brightness-110"
+                    class="w-full rounded-lg bg-cyan-500 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-cyan-400"
                     title="Start Remote Play Stream"
                   >
                     {playLabel(consoleItem, liveSession)}
@@ -730,7 +703,7 @@
                   <button
                     type="button"
                     onclick={() => onOpenPairing(consoleItem)}
-                    class="w-full rounded-xl border border-amber-400/40 bg-amber-500/15 py-2.5 text-sm font-bold text-amber-200 transition hover:bg-amber-500/25"
+                    class="w-full rounded-lg border border-amber-400/40 bg-amber-500/15 py-2.5 text-sm font-bold text-amber-200 transition hover:bg-amber-500/25"
                     title="Link PlayStation account and pair with 8-digit PIN"
                   >
                     Pair Console
@@ -741,7 +714,7 @@
                   <button
                     type="button"
                     onclick={() => onOpenPairing(consoleItem)}
-                    class="rounded-xl border border-white/10 bg-white/5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/10"
+                    class="rounded-lg border border-white/10 bg-white/5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/10"
                   >
                     {consoleItem.registered ? 'Re-pair' : 'Pair PIN'}
                   </button>
@@ -750,7 +723,7 @@
                     type="button"
                     disabled={wakingId === consoleItem.id}
                     onclick={() => triggerWake(consoleItem)}
-                    class="rounded-xl border border-white/10 bg-white/5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-50"
+                    class="rounded-lg border border-white/10 bg-white/5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-50"
                   >
                     {wakingId === consoleItem.id ? 'Waking...' : 'Wake'}
                   </button>
@@ -759,7 +732,7 @@
                     type="button"
                     disabled={deletingId === consoleItem.id}
                     onclick={() => triggerDelete(consoleItem)}
-                    class="rounded-xl border py-1.5 text-xs font-medium transition disabled:opacity-50 {confirmDeleteId ===
+                    class="rounded-lg border py-1.5 text-xs font-medium transition disabled:opacity-50 {confirmDeleteId ===
                     consoleItem.id
                       ? 'border-rose-400 bg-rose-500/25 text-rose-100'
                       : 'border-white/10 bg-white/5 text-slate-300 hover:border-rose-400/40 hover:text-rose-200'}"

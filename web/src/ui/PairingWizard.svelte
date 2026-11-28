@@ -244,12 +244,12 @@
 
 {#if open}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
     role="dialog"
     aria-modal="true"
     aria-labelledby="pairing-title"
   >
-    <div class="scrollable-panel max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-white/15 bg-slate-900 p-5 shadow-2xl">
+    <div class="scrollable-panel max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-xl border border-white/15 bg-slate-900 p-5 shadow-2xl">
       <div class="flex items-start justify-between gap-3 border-b border-white/10 pb-3">
         <div>
           <h2 id="pairing-title" class="text-lg font-bold text-white">Pair PlayStation Console</h2>
@@ -269,9 +269,9 @@
 
       <form onsubmit={handleSubmit} class="mt-4 flex flex-col gap-4">
         <!-- Step 1: Console Selection -->
-        <div class="rounded-xl border border-white/10 bg-slate-950/60 p-3.5">
+        <div>
           <div class="flex items-center justify-between gap-2">
-            <span class="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+            <span class="text-sm font-semibold text-white">
               1. Console Target
             </span>
             {#if onDiscover}
@@ -302,16 +302,13 @@
                 <button
                   type="button"
                   onclick={() => selectConsole(c)}
-                  class="flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left text-xs transition {host ===
+                  class="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition {host ===
                   c.host
-                    ? 'border-cyan-400 bg-cyan-500/20 text-white'
+                    ? 'border-cyan-400/60 bg-cyan-500/15 text-white'
                     : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'}"
                 >
-                  <span class="rounded bg-blue-500/20 px-1.5 py-0.5 text-[10px] font-bold text-blue-300">
-                    {c.type}
-                  </span>
-                  <span class="font-medium">{c.name || c.host}</span>
-                  <span class="font-mono text-[10px] text-slate-400">{c.host}</span>
+                  <span class="font-medium">{c.type} · {c.name || c.host}</span>
+                  <span class="font-mono text-[11px] text-slate-400">{c.host}</span>
                 </button>
               {/each}
             </div>
@@ -325,7 +322,7 @@
                 bind:value={host}
                 placeholder="192.168.1.50"
                 required
-                class="rounded-xl border border-white/15 bg-slate-900 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                class="rounded-lg border border-white/15 bg-slate-900 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
               />
             </label>
 
@@ -335,18 +332,18 @@
                 <button
                   type="button"
                   onclick={() => (consoleType = 'PS5')}
-                  class="rounded-xl border py-2 text-xs font-bold transition {consoleType === 'PS5'
-                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
-                    : 'border-white/15 bg-slate-900 text-slate-400'}"
+                  class="rounded-lg py-2 text-xs font-bold transition {consoleType === 'PS5'
+                    ? 'bg-cyan-500 text-slate-950'
+                    : 'bg-white/5 text-slate-300 hover:bg-white/10'}"
                 >
                   PS5
                 </button>
                 <button
                   type="button"
                   onclick={() => (consoleType = 'PS4')}
-                  class="rounded-xl border py-2 text-xs font-bold transition {consoleType === 'PS4'
-                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
-                    : 'border-white/15 bg-slate-900 text-slate-400'}"
+                  class="rounded-lg py-2 text-xs font-bold transition {consoleType === 'PS4'
+                    ? 'bg-cyan-500 text-slate-950'
+                    : 'bg-white/5 text-slate-300 hover:bg-white/10'}"
                 >
                   PS4
                 </button>
@@ -360,15 +357,15 @@
               type="text"
               bind:value={name}
               placeholder="Living Room {consoleType}"
-              class="rounded-xl border border-white/15 bg-slate-900 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+              class="rounded-lg border border-white/15 bg-slate-900 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
             />
           </label>
         </div>
 
         <!-- Step 2: Automated PlayStation Account Linking -->
-        <div class="rounded-xl border border-white/10 bg-slate-950/60 p-3.5">
+        <div class="border-t border-white/10 pt-2">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+            <span class="text-sm font-semibold text-white">
               2. PlayStation Account
             </span>
             {#if loadingAccount}
@@ -377,10 +374,10 @@
           </div>
 
           {#if isValidBase64EightBytes(psnAccountId)}
-            <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2.5">
+            <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-3 py-2.5">
               <div>
                 <div class="flex items-center gap-2 text-xs font-semibold text-emerald-200">
-                  <span class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-400/20 text-[10px]">
+                  <span class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-400/20 text-[11px]">
                     ✓
                   </span>
                   <span>
@@ -422,21 +419,21 @@
               <button
                 type="button"
                 onclick={() => openPSNModal('signin')}
-                class="rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 px-3.5 py-2.5 text-xs font-bold text-white shadow-lg shadow-blue-500/20 transition hover:brightness-110"
+                class="rounded-lg bg-cyan-500 px-3.5 py-2.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-400"
               >
                 Sign in with PlayStation
               </button>
               <button
                 type="button"
                 onclick={() => openPSNModal('lookup')}
-                class="rounded-xl border border-cyan-400/35 bg-cyan-500/15 px-3.5 py-2.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
+                class="rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-3.5 py-2.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
               >
                 Lookup by PSN Username
               </button>
             </div>
           {/if}
 
-          <details class="mt-2.5 rounded-xl border border-white/10 bg-slate-900/70 px-3 py-2 text-xs text-slate-300">
+          <details class="mt-2.5 rounded-lg border border-white/10 bg-slate-900/70 px-3 py-2 text-xs text-slate-300">
             <summary class="cursor-pointer text-[11px] font-medium text-slate-400 hover:text-slate-200">
               Or enter Base64 / numeric PSN Account ID manually
             </summary>
@@ -473,8 +470,8 @@
         </div>
 
         <!-- Step 3: 8-Digit Console PIN -->
-        <div class="rounded-xl border border-white/10 bg-slate-950/60 p-3.5">
-          <span class="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+        <div class="border-t border-white/10 pt-2">
+          <span class="text-sm font-semibold text-white">
             3. Enter 8-Digit Console PIN
           </span>
           <p class="mt-1 text-[11px] text-slate-400">
@@ -495,7 +492,7 @@
             placeholder="00000000"
             aria-label="8-Digit Pairing PIN"
             required
-            class="mt-2.5 w-full rounded-xl border border-white/15 bg-slate-900 px-3 py-2.5 text-center font-mono text-xl tracking-[0.35em] text-white placeholder-slate-600 focus:border-cyan-400 focus:outline-none"
+            class="mt-2.5 w-full rounded-lg border border-white/15 bg-slate-900 px-3 py-2.5 text-center font-mono text-xl tracking-[0.35em] text-white placeholder-slate-600 focus:border-cyan-400 focus:outline-none"
           />
         </div>
 
@@ -509,14 +506,14 @@
           <button
             type="button"
             onclick={onClose}
-            class="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/10"
+            class="rounded-lg border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/10"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={submitting}
-            class="rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-5 py-2 text-xs font-bold text-white shadow-lg shadow-cyan-500/20 hover:brightness-110 disabled:opacity-50"
+            class="rounded-lg bg-cyan-500 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
           >
             {submitting ? 'Pairing...' : 'Pair Console'}
           </button>

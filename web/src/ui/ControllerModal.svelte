@@ -165,7 +165,7 @@
   );
 
   function segClass(active: boolean): string {
-    return `rounded-md px-2 py-1 text-[10px] font-semibold transition ${
+    return `rounded-md px-2 py-1 text-xs font-semibold transition ${
       active ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:bg-white/10'
     }`;
   }
@@ -403,12 +403,12 @@
 
 {#if open}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-5 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-5"
     role="dialog"
     aria-modal="true"
     aria-labelledby="controller-modal-title"
   >
-    <div class="scrollable-panel flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-y-auto rounded-2xl border border-white/15 bg-slate-900 p-4 sm:p-6 shadow-2xl">
+    <div class="scrollable-panel flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-y-auto rounded-xl border border-white/15 bg-slate-900 p-4 sm:p-6 shadow-2xl">
       <!-- Header -->
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
         <div>
@@ -422,7 +422,7 @@
         <button
           type="button"
           onclick={onClose}
-          class="rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-white/10"
+          class="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-white/10"
         >
           Close
         </button>
@@ -430,8 +430,8 @@
 
       <!-- Connected Controllers Banner + Profile Kind Selector -->
       <div class="mt-4 grid gap-3 sm:grid-cols-2">
-        <div class="rounded-xl border border-white/10 bg-slate-950/70 p-3">
-          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+        <div class="rounded-lg border border-white/10 bg-white/5 p-3">
+          <div class="text-sm font-semibold text-white">
             Detected Controllers
           </div>
           {#if activeController || connectedGamepads.length > 0}
@@ -439,7 +439,7 @@
               {#if activeController?.webhid}
                 <div class="flex items-center justify-between gap-2 rounded-lg border border-cyan-400/25 bg-cyan-500/10 px-2.5 py-1.5 text-xs">
                   <span class="truncate font-semibold text-cyan-100">{activeController.name}</span>
-                  <span class="shrink-0 rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-cyan-300">
+                  <span class="shrink-0 rounded bg-cyan-500/20 px-1.5 py-0.5 text-[11px] font-medium text-cyan-300">
                     WebHID
                   </span>
                 </div>
@@ -447,7 +447,7 @@
               {#each connectedGamepads as gp}
                 <div class="flex items-center justify-between gap-2 rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1.5 text-xs">
                   <span class="truncate font-semibold text-emerald-100">{gp.id}</span>
-                  <span class="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-emerald-300">
+                  <span class="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300">
                     {KINDS.find((k) => k.value === gp.profile.kind)?.label ?? gp.profile.kind}
                   </span>
                 </div>
@@ -460,15 +460,15 @@
           {/if}
         </div>
 
-        <div class="rounded-xl border border-white/10 bg-slate-950/70 p-3">
+        <div class="rounded-lg border border-white/10 bg-white/5 p-3">
           <label class="flex flex-col gap-1.5 text-xs">
-            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            <span class="text-xs font-medium text-slate-400">
               Active Profile Kind
             </span>
             <select
               value={draft.kind}
               onchange={(e) => loadDraftForKind((e.currentTarget as HTMLSelectElement).value as ControllerKind)}
-              class="rounded-xl border border-white/15 bg-slate-900 px-3 py-2 text-xs font-semibold text-white focus:border-cyan-400 focus:outline-none"
+              class="rounded-lg border border-white/15 bg-slate-900 px-3 py-2 text-xs font-semibold text-white focus:border-cyan-400 focus:outline-none"
             >
               {#each KINDS as kind}
                 <option value={kind.value}>{kind.label}</option>
@@ -479,10 +479,10 @@
       </div>
 
       <!-- Live Stick / Trigger / Button Visualizer -->
-      <div class="mt-4 rounded-xl border border-white/10 bg-slate-950/80 p-4">
+      <div class="mt-4 rounded-lg border border-white/10 bg-white/5 p-4">
         <div class="mb-3 flex items-center justify-between">
-          <span class="text-xs font-semibold uppercase tracking-wider text-cyan-300">
-            Live Canonical Input Monitor
+          <span class="text-sm font-semibold text-white">
+            Live input monitor
           </span>
           <span class="font-mono text-[11px] text-slate-400">
             L({visual.lx.toFixed(2)}, {visual.ly.toFixed(2)}) · R({visual.rx.toFixed(2)}, {visual.ry.toFixed(2)})
@@ -499,7 +499,7 @@
                   style="height: {Math.round(visual.l2 * 100)}%;"
                 ></div>
               </div>
-              <span class="text-[10px] font-semibold text-slate-400">L2</span>
+              <span class="text-[11px] font-medium text-slate-400">L2</span>
             </div>
 
             <div class="flex flex-col items-center gap-1">
@@ -507,11 +507,11 @@
                 <div class="absolute inset-y-0 left-1/2 w-px bg-white/10"></div>
                 <div class="absolute inset-x-0 top-1/2 h-px bg-white/10"></div>
                 <div
-                  class="absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.85)]"
+                  class="absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-400"
                   style="left: {50 + visual.lx * 42}%; top: {50 + visual.ly * 42}%;"
                 ></div>
               </div>
-              <span class="text-[10px] font-semibold text-slate-400">Left Stick</span>
+              <span class="text-[11px] font-medium text-slate-400">Left Stick</span>
             </div>
 
             <div class="flex flex-col items-center gap-1">
@@ -519,11 +519,11 @@
                 <div class="absolute inset-y-0 left-1/2 w-px bg-white/10"></div>
                 <div class="absolute inset-x-0 top-1/2 h-px bg-white/10"></div>
                 <div
-                  class="absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.85)]"
+                  class="absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-400"
                   style="left: {50 + visual.rx * 42}%; top: {50 + visual.ry * 42}%;"
                 ></div>
               </div>
-              <span class="text-[10px] font-semibold text-slate-400">Right Stick</span>
+              <span class="text-[11px] font-medium text-slate-400">Right Stick</span>
             </div>
 
             <div class="flex flex-col items-center gap-1">
@@ -533,7 +533,7 @@
                   style="height: {Math.round(visual.r2 * 100)}%;"
                 ></div>
               </div>
-              <span class="text-[10px] font-semibold text-slate-400">R2</span>
+              <span class="text-[11px] font-medium text-slate-400">R2</span>
             </div>
           </div>
 
@@ -543,7 +543,7 @@
               {@const pressed = (visual.buttons & btn.mask) !== 0}
               <span
                 class="rounded-lg border px-2 py-1 text-[11px] font-semibold transition {pressed
-                  ? 'border-cyan-300 bg-cyan-500/35 text-white shadow-[0_0_12px_rgba(34,211,238,0.5)]'
+                  ? 'border-cyan-300 bg-cyan-500/35 text-white'
                   : 'border-white/10 bg-white/5 text-slate-400'}"
               >
                 {btn.key}
@@ -555,9 +555,9 @@
 
       <!-- Deadzone, Response Curve, Backbone Chords, Nintendo Swap -->
       <div class="mt-4 grid gap-4 md:grid-cols-2">
-        <div class="flex flex-col gap-3 rounded-xl border border-white/10 bg-slate-950/60 p-4">
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-300">
-            Analog Tuning
+        <div class="flex flex-col gap-3 rounded-lg border border-white/10 bg-white/5 p-4">
+          <h3 class="text-sm font-semibold text-white">
+            Analog tuning
           </h3>
 
           <label class="flex flex-col gap-1 text-xs">
@@ -614,12 +614,12 @@
           </div>
         </div>
 
-        <div class="flex flex-col gap-3 rounded-xl border border-white/10 bg-slate-950/60 p-4">
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-300">
-            Controller Mode &amp; WebHID
+        <div class="flex flex-col gap-3 rounded-lg border border-white/10 bg-white/5 p-4">
+          <h3 class="text-sm font-semibold text-white">
+            Controller mode &amp; WebHID
           </h3>
 
-          <label class="flex items-start justify-between gap-3 rounded-xl border border-white/10 bg-white/5 p-3 cursor-pointer">
+          <label class="flex items-start justify-between gap-3 cursor-pointer">
             <div>
               <div class="text-xs font-semibold text-white">Backbone Chord Mode</div>
               <div class="mt-1 space-y-0.5 text-[11px] text-slate-400">
@@ -638,7 +638,7 @@
             />
           </label>
 
-          <label class="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/5 p-3 cursor-pointer">
+          <label class="flex items-center justify-between gap-3 border-t border-white/10 pt-3 cursor-pointer">
             <div>
               <div class="text-xs font-semibold text-white">Nintendo A/B &amp; X/Y Swap</div>
               <div class="text-[11px] text-slate-400">Maps Switch face layout to PlayStation positions.</div>
@@ -652,7 +652,7 @@
           </label>
 
           <!-- WebHID DualSense / DS4 -->
-          <div class="rounded-xl border border-white/10 bg-white/5 p-3">
+          <div class="border-t border-white/10 pt-3">
             {#if webhidSupported}
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -680,7 +680,7 @@
           </div>
 
           <!-- Vibration & Haptics -->
-          <div class="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
+          <div class="space-y-2.5 border-t border-white/10 pt-3">
             <div class="flex items-center justify-between gap-2">
               <div>
                 <div class="text-xs font-semibold text-white">Vibration &amp; PS5 Haptics</div>
@@ -741,7 +741,7 @@
           </div>
 
           <!-- Touch Controls: on-screen pad, layout and feel -->
-          <div class="rounded-xl border border-white/10 bg-white/5 p-3 space-y-3">
+          <div class="space-y-3 border-t border-white/10 pt-3">
             <div>
               <div class="text-xs font-semibold text-white">Touch Controls</div>
               <div class="text-[11px] text-slate-400">
@@ -885,7 +885,7 @@
 
             <div class="border-t border-white/10 pt-3">
               <div class="text-[11px] font-semibold text-slate-200">Portrait video position</div>
-              <div class="text-[10px] text-slate-500">
+              <div class="text-[11px] text-slate-500">
                 Moves the video band and the control deck below it, so it can clear the status bar.
               </div>
               <label class="mt-1.5 flex flex-col gap-1 text-[11px]">
@@ -910,7 +910,7 @@
             <div class="flex items-center justify-between gap-2 border-t border-white/10 pt-3">
               <div>
                 <div class="text-[11px] font-semibold text-slate-200">Control layout</div>
-                <div class="text-[10px] text-slate-500">
+                <div class="text-[11px] text-slate-500">
                   Opens the pad so the controls can be dragged into place
                 </div>
               </div>
@@ -936,11 +936,11 @@
       </div>
 
       <!-- Interactive Per-Button Remapping -->
-      <div class="mt-4 rounded-xl border border-white/10 bg-slate-950/60 p-4">
+      <div class="mt-4 rounded-lg border border-white/10 bg-white/5 p-4">
         <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-300">
-              Button Remapping
+            <h3 class="text-sm font-semibold text-white">
+              Button remapping
             </h3>
             <p class="text-[11px] text-slate-400">
               Click any PlayStation target button below, then press the controller button you want mapped to it.
@@ -962,14 +962,14 @@
             <button
               type="button"
               onclick={() => (listeningMask = isListening ? null : btn.mask)}
-              class="flex flex-col items-start justify-between rounded-xl border px-2.5 py-2 text-left transition {isListening
+              class="flex flex-col items-start justify-between rounded-lg border px-2.5 py-2 text-left transition {isListening
                 ? 'border-amber-400 bg-amber-500/20 text-amber-100 animate-pulse'
                 : mappedSource !== null
                   ? 'border-cyan-400/40 bg-cyan-500/15 text-cyan-100'
                   : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'}"
             >
               <span class="text-[11px] font-semibold">{btn.label}</span>
-              <span class="mt-0.5 font-mono text-[10px] text-slate-400">
+              <span class="mt-0.5 font-mono text-[11px] text-slate-400">
                 {isListening ? 'Press button...' : mappedSource ? `From: ${mappedSource}` : 'Default'}
               </span>
             </button>
@@ -988,7 +988,7 @@
         <button
           type="button"
           onclick={onClose}
-          class="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/10"
+          class="rounded-lg border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-white/10"
         >
           Cancel
         </button>
@@ -996,7 +996,7 @@
           type="button"
           disabled={saving}
           onclick={handleSave}
-          class="rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-5 py-2 text-xs font-bold text-white shadow-lg shadow-cyan-500/20 hover:brightness-110 disabled:opacity-50"
+          class="rounded-lg bg-cyan-500 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
         >
           {saving ? 'Saving...' : 'Save Profile'}
         </button>

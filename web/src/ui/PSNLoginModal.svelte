@@ -195,16 +195,16 @@
 
 {#if open}
   <div
-    class="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+    class="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
     role="dialog"
     aria-modal="true"
     aria-labelledby="psn-login-title"
   >
-    <div class="scrollable-panel max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-blue-400/25 bg-slate-900 p-5 shadow-2xl">
+    <div class="scrollable-panel max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-xl border border-white/15 bg-slate-900 p-5 shadow-2xl">
       <!-- Header -->
       <div class="flex items-start justify-between gap-3 border-b border-white/10 pb-3">
         <div class="flex items-center gap-2.5">
-          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-cyan-500 text-white shadow-md shadow-blue-500/30">
+          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-300">
             <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M10.5 3.5v13.2l2.8 1V8.6c1.5.5 2.2 1.4 2.2 3 0 1.9-.9 2.7-2.2 2.4v2.6c2.6.8 5-.5 5-4.3 0-3.3-1.9-5.3-5.2-6.4L10.5 3.5zm-1.6 9.6-4.7 1.7c-1.3.5-2 1.2-2 2.1 0 1.2 1.2 2 3.1 1.4l3.6-1.2v-1.8l-2.3.8c-.7.2-1.2 0-1.2-.4s.4-.7 1.1-1l2.4-.9v-.7zm12.8 1.5c-1.3-.4-2.8-.4-4.2.1l-1.9.7v1.8l2.2-.8c.8-.3 1.5-.2 1.8.1.3.4 0 .9-.9 1.2l-3.1 1.1v1.8l4.3-1.5c1.8-.6 2.8-1.5 2.8-2.6 0-.9-.4-1.5-1-1.9z" />
             </svg>
@@ -225,12 +225,12 @@
       </div>
 
       <!-- Mode Switcher -->
-      <div class="mt-3.5 grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-slate-950/70 p-1">
+      <div class="mt-3.5 grid grid-cols-2 gap-1.5 rounded-lg bg-white/5 p-1">
         <button
           type="button"
           onclick={() => (activeTab = 'signin')}
           class="rounded-lg py-2 text-xs font-semibold transition {activeTab === 'signin'
-            ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-sm'
+            ? 'bg-cyan-500 text-slate-950'
             : 'text-slate-400 hover:text-slate-200'}"
         >
           PlayStation Sign-In
@@ -242,7 +242,7 @@
             queueMicrotask(() => usernameInputEl?.focus());
           }}
           class="rounded-lg py-2 text-xs font-semibold transition {activeTab === 'lookup'
-            ? 'bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-sm'
+            ? 'bg-cyan-500 text-slate-950'
             : 'text-slate-400 hover:text-slate-200'}"
         >
           PSN Username Lookup
@@ -252,12 +252,12 @@
       {#if activeTab === 'signin'}
         <div class="mt-4 flex flex-col gap-3.5">
           <!-- Step 1: Open Sony Login -->
-          <div class="rounded-xl border border-white/10 bg-slate-950/70 p-3.5">
+          <div>
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+              <span class="text-sm font-semibold text-white">
                 1. Sign in with Sony
               </span>
-              <span class="text-[10px] text-slate-500">Official OAuth · Supports 2FA</span>
+              <span class="text-[11px] text-slate-500">Official OAuth · Supports 2FA</span>
             </div>
             <p class="mt-1 text-xs leading-relaxed text-slate-300">
               Sony opens in a new tab. Sign in and finish 2FA until you land on a blank page that says
@@ -269,7 +269,7 @@
                 type="button"
                 disabled={loadingLoginUrl || !loginUrl}
                 onclick={handleOpenSonyLogin}
-                class="flex-1 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-blue-500/25 transition hover:brightness-110 disabled:opacity-50"
+                class="flex-1 rounded-lg bg-cyan-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50"
               >
                 {loadingLoginUrl ? 'Preparing Sign-In...' : 'Open PlayStation Sign-In ↗'}
               </button>
@@ -277,7 +277,7 @@
                 type="button"
                 disabled={!loginUrl}
                 onclick={handleCopyLoginUrl}
-                class="rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-xs font-medium text-slate-300 hover:bg-white/10 disabled:opacity-50"
+                class="rounded-lg border border-white/15 bg-white/5 px-3 py-2.5 text-xs font-medium text-slate-300 hover:bg-white/10 disabled:opacity-50"
                 title="Copy login URL for another browser or device"
               >
                 {copiedLoginUrl ? 'Copied' : 'Copy URL'}
@@ -291,12 +291,12 @@
               e.preventDefault();
               void submitExchange();
             }}
-            class="rounded-xl border p-3.5 transition {waitingForReturn
-              ? 'border-cyan-400/60 bg-cyan-950/25 shadow-[0_0_20px_rgba(34,211,238,0.12)]'
-              : 'border-white/10 bg-slate-950/70'}"
+            class="rounded-lg p-3.5 transition {waitingForReturn
+              ? 'bg-cyan-950/25 ring-1 ring-inset ring-cyan-400/60'
+              : ''}"
           >
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+              <span class="text-sm font-semibold text-white">
                 2. Paste Redirect URL
               </span>
               {#if exchanging}
@@ -308,7 +308,7 @@
               type="button"
               disabled={exchanging}
               onclick={handlePasteAndLink}
-              class="mt-2.5 w-full rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-4 py-2 text-xs font-bold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+              class="mt-2.5 w-full rounded-lg border border-cyan-400/45 bg-cyan-500/15 px-4 py-2 text-xs font-bold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
             >
               {exchanging ? 'Retrieving PSN Account ID...' : 'Paste & Link Automatically'}
             </button>
@@ -323,12 +323,12 @@
                 autocomplete="off"
                 autocapitalize="off"
                 spellcheck={false}
-                class="min-w-0 flex-1 rounded-xl border border-white/15 bg-slate-900 px-3 py-2 font-mono text-xs text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                class="min-w-0 flex-1 rounded-lg border border-white/15 bg-slate-900 px-3 py-2 font-mono text-xs text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={exchanging || !redirectUrl.trim()}
-                class="rounded-xl bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-40"
+                class="rounded-lg bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-40"
               >
                 Link
               </button>
@@ -347,8 +347,8 @@
         </div>
       {:else}
         <form onsubmit={handleLookupSubmit} class="mt-4 flex flex-col gap-3.5">
-          <div class="rounded-xl border border-white/10 bg-slate-950/70 p-3.5">
-            <span class="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+          <div>
+            <span class="text-sm font-semibold text-white">
               No-Login Public Lookup
             </span>
             <p class="mt-1 text-xs leading-relaxed text-slate-300">
@@ -366,14 +366,14 @@
                 autocapitalize="off"
                 spellcheck={false}
                 required
-                class="rounded-xl border border-white/15 bg-slate-900 px-3 py-2.5 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                class="rounded-lg border border-white/15 bg-slate-900 px-3 py-2.5 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
               />
             </label>
 
             <button
               type="submit"
               disabled={lookingUp || !username.trim()}
-              class="mt-3 w-full rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-cyan-500/20 transition hover:brightness-110 disabled:opacity-50"
+              class="mt-3 w-full rounded-lg bg-cyan-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50"
             >
               {lookingUp ? 'Looking up PSN Account ID...' : 'Find My PSN Account'}
             </button>
