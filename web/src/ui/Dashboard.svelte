@@ -9,6 +9,8 @@
     StreamSettings,
   } from '../api/types';
   import { runNetworkTest, type NetworkTestResult } from '../stream/network_test';
+  import { setThemeMode, theme } from '../theme.svelte';
+  import { createPadNavigator } from './pad_nav';
 
   interface ActiveControllerInfo {
     id: string;
@@ -61,6 +63,43 @@
 
   const IOS_BANNER_KEY = 'rplay_ios_install_banner_dismissed';
 
+  // Orientation locking needs the Screen Orientation API and, on most
+  // browsers, fullscreen. SDL-style keyboard input is unaffected.
+  const orientationLock =
+    typeof screen !== 'undefined' && 'orientation' in screen
+      ? (screen.orientation as ScreenOrientation & {
+          lock?: (orientation: string) => Promise<void>;
+        })
+      : null;
+  const canRotate = typeof orientationLock?.lock === 'function';
+  const touchDevice = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
+
+  async function handleRotateLandscape(): Promise<void> {
+    if (!orientationLock?.lock) return;
+
+    try {
+      await orientationLock.lock('landscape');
+      actionNotice = null;
+      return;
+    } catch {
+      // Most browsers only allow an orientation lock while fullscreen.
+    }
+
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      }
+      await orientationLock.lock('landscape');
+      actionNotice = null;
+    } catch {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      }
+      actionNotice =
+        'This browser cannot lock the screen orientation. Turn off rotation lock and rotate the device.';
+    }
+  }
+
   let showManualForm = $state(false);
   let manualName = $state('');
   let manualHost = $state('');
@@ -74,6 +113,12 @@
   let actionNotice = $state<string | null>(null);
   let bannerDismissed = $state(false);
   let showIosInstallBanner = $state(false);
+  let dashboardEl = $state<HTMLDivElement | null>(null);
+
+  $effect(() => {
+    if (!dashboardEl) return;
+    return createPadNavigator(dashboardEl);
+  });
 
   let networkTest = $state<{
     running: boolean;
@@ -239,14 +284,14 @@
     typeof window !== 'undefined' && typeof VideoDecoder === 'function';
 </script>
 
-<div class="scrollable-panel min-h-[100dvh] w-full overflow-y-auto bg-[#05070d] text-slate-100 safe-inset">
+<div bind:this={dashboardEl} class="scrollable-panel min-h-[100dvh] w-full overflow-y-auto bg-slate-950 text-slate-100 safe-inset">
   <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-5 sm:px-6 lg:px-8">
     <!-- Top Header -->
     <header class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/60 px-4 py-3.5">
       <div class="flex items-center gap-3">
         <img src="/icons/icon.svg" alt="RPlay" class="h-10 w-10 rounded-xl shadow-lg" />
         <div>
-          <div class="flex items-center gap-2.5">
+          <div class="flex flex-wrap items-center gap-2.5">
             <h1 class="text-xl font-bold tracking-tight text-white">RPlay</h1>
             {#if health}
               <span
@@ -263,8 +308,61 @@
                 {health.engine}
               </span>
             {/if}
+
+            <div
+              class="flex items-center gap-0.5 rounded-lg border border-white/10 bg-white/5 p-0.5"
+              role="group"
+              aria-label="Colour mode"
+            >
+              <button
+                type="button"
+                aria-pressed={theme.mode === 'light'}
+                aria-label="Light theme"
+                title="Light"
+                onclick={() => setThemeMode('light')}
+                class="flex h-8 w-8 items-center justify-center rounded-md transition active:scale-95 {theme.mode ===
+                'light'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'text-slate-400 hover:bg-white/10 hover:text-white'}"
+              >
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" stroke-linecap="round" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                aria-pressed={theme.mode === 'dark'}
+                aria-label="Dark theme"
+                title="Dark"
+                onclick={() => setThemeMode('dark')}
+                class="flex h-8 w-8 items-center justify-center rounded-md transition active:scale-95 {theme.mode ===
+                'dark'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'text-slate-400 hover:bg-white/10 hover:text-white'}"
+              >
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                aria-pressed={theme.mode === 'system'}
+                aria-label="Follow system colour mode"
+                title="System"
+                onclick={() => setThemeMode('system')}
+                class="flex h-8 w-8 items-center justify-center rounded-md transition active:scale-95 {theme.mode ===
+                'system'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'text-slate-400 hover:bg-white/10 hover:text-white'}"
+              >
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <rect x="2" y="3" width="20" height="14" rx="2" />
+                  <path d="M8 21h8M12 17v4" stroke-linecap="round" />
+                </svg>
+              </button>
+            </div>
           </div>
-          <p class="text-xs text-slate-400">PlayStation 4 &amp; 5 Remote Play over LAN &amp; Tailscale</p>
         </div>
       </div>
 
@@ -297,6 +395,21 @@
               </span>
             </div>
           </div>
+        {/if}
+
+        {#if canRotate && touchDevice}
+          <button
+            type="button"
+            onclick={handleRotateLandscape}
+            aria-label="Lock to landscape"
+            title="Lock to landscape (may enter fullscreen)"
+            class="rounded-lg border border-white/10 bg-white/5 p-2 text-slate-200 transition hover:bg-white/10"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" stroke-linecap="round" />
+              <path d="M21 3v6h-6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
         {/if}
 
         <button
@@ -490,7 +603,7 @@
             </div>
             <div class="text-[11px] text-slate-400">
               {activeController
-                ? `${controllerKindLabel(activeController.kind)}${activeController.webhid ? ' · WebHID' : ''} · ${profiles.length} profile${profiles.length === 1 ? '' : 's'}`
+                ? `${controllerKindLabel(activeController.kind)}${activeController.webhid ? ' · WebHID' : ''} · ${profiles.length} profile${profiles.length === 1 ? '' : 's'} · D-pad navigates`
                 : 'Tap to edit touch controls, remap or connect WebHID'}
             </div>
           </div>

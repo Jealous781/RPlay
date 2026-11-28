@@ -11,13 +11,33 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="RPlay" />
     <meta name="theme-color" content="#05070d" />
+    <script>
+      // Apply the saved colour mode before the first paint to avoid a flash.
+      (() => {
+        try {
+          const mode = localStorage.getItem('rplay_theme') || 'system';
+          const light =
+            mode === 'light' ||
+            (mode === 'system' && !window.matchMedia('(prefers-color-scheme: dark)').matches);
+          const root = document.documentElement;
+          root.classList.toggle('light', light);
+          root.classList.toggle('dark', !light);
+          root.style.colorScheme = light ? 'light' : 'dark';
+          document
+            .querySelector('meta[name="theme-color"]')
+            ?.setAttribute('content', light ? '#f8fafc' : '#05070d');
+        } catch {
+          // Keep the default dark theme.
+        }
+      })();
+    </script>
     <meta name="description" content="RPlay — Low-latency PlayStation Remote Play PWA" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <title>RPlay — PlayStation Remote Play</title>
   </head>
-  <body class="bg-[#05070d] text-[#f1f5f9] antialiased selection:bg-cyan-500/30">
+  <body class="bg-slate-950 text-slate-100 antialiased selection:bg-cyan-500/30">
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

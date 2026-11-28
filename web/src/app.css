@@ -1,5 +1,73 @@
 @import "tailwindcss";
 
+/*
+ * Colour mode. Tailwind v4 utilities read their colours from custom
+ * properties, so the light theme only remaps the palette: the neutral scale is
+ * inverted, white ink becomes dark ink, and the light accent shades are
+ * darkened so they stay legible on pale surfaces. Black is left alone because
+ * it is used for scrims and the video letterbox.
+ */
+html.light {
+  color-scheme: light;
+  --color-white: #0f172a;
+  --color-slate-950: #f8fafc;
+  --color-slate-900: #ffffff;
+  --color-slate-800: #f1f5f9;
+  --color-slate-700: #e2e8f0;
+  --color-slate-600: #94a3b8;
+  --color-slate-500: #64748b;
+  --color-slate-400: #475569;
+  --color-slate-300: #334155;
+  --color-slate-200: #1e293b;
+  --color-slate-100: #0f172a;
+  --color-cyan-950: #ecfeff;
+  --color-cyan-400: #0891b2;
+  --color-cyan-300: #0e7490;
+  --color-cyan-200: #155e75;
+  --color-cyan-100: #164e63;
+  --color-emerald-950: #ecfdf5;
+  --color-emerald-400: #059669;
+  --color-emerald-300: #047857;
+  --color-emerald-200: #065f46;
+  --color-emerald-100: #064e3b;
+  --color-amber-950: #fffbeb;
+  --color-amber-400: #d97706;
+  --color-amber-300: #b45309;
+  --color-amber-200: #92400e;
+  --color-amber-100: #78350f;
+  --color-rose-950: #fff1f2;
+  --color-rose-400: #e11d48;
+  --color-rose-300: #be123c;
+  --color-rose-200: #9f1239;
+  --color-rose-100: #881337;
+  --color-sky-300: #0369a1;
+  --color-sky-100: #0c4a6e;
+  --color-fuchsia-400: #c026d3;
+  --color-fuchsia-300: #a21caf;
+}
+
+/* Solid accent buttons keep dark ink in light mode. */
+html.light
+  :is(
+    .bg-cyan-500,
+    .bg-cyan-400,
+    .bg-emerald-500,
+    .bg-emerald-400,
+    .bg-amber-500,
+    .bg-amber-400,
+    .bg-rose-500,
+    .bg-rose-400,
+    .bg-sky-500
+  ) {
+  --color-white: #0f172a;
+  --color-slate-950: #0f172a;
+}
+
+/* The unlock button keeps white text on its cyan/blue gradient. */
+html.light .bg-gradient-to-r {
+  --color-white: #ffffff;
+}
+
 @layer base {
   :root {
     color-scheme: dark;
@@ -21,8 +89,8 @@
   html,
   body,
   #app {
-    background-color: #05070d;
-    color: #f1f5f9;
+    background-color: var(--color-slate-950);
+    color: var(--color-slate-100);
     margin: 0;
     padding: 0;
     min-height: 100dvh;
@@ -63,6 +131,12 @@
   touch-action: pan-y;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
+}
+
+/* Controller navigation ring; only applied while a gamepad owns the focus. */
+.pad-nav-focus {
+  outline: 2px solid var(--color-cyan-400);
+  outline-offset: 2px;
 }
 
 .safe-pt {
