@@ -10,6 +10,7 @@
     TOUCH_PAD_OPACITY,
     TOUCH_PAD_SCALE,
     TOUCH_PAD_TRIGGER_START,
+    TOUCH_PAD_VIDEO_OFFSET,
     resetPadLayout,
     setTouchPadPrefs,
     startPadEditing,
@@ -881,6 +882,30 @@
                 class="accent-cyan-400"
               />
             </label>
+
+            <div class="border-t border-white/10 pt-3">
+              <div class="text-[11px] font-semibold text-slate-200">Portrait video position</div>
+              <div class="text-[10px] text-slate-500">
+                Moves the video band and the control deck below it, so it can clear the status bar.
+              </div>
+              <label class="mt-1.5 flex flex-col gap-1 text-[11px]">
+                <div class="flex justify-between text-slate-300">
+                  <span>Offset</span>
+                  <span class="font-mono text-cyan-300">
+                    {touchPadPrefs.videoOffset > 0 ? '+' : ''}{touchPadPrefs.videoOffset} px
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={TOUCH_PAD_VIDEO_OFFSET.min}
+                  max={TOUCH_PAD_VIDEO_OFFSET.max}
+                  step={TOUCH_PAD_VIDEO_OFFSET.step}
+                  value={touchPadPrefs.videoOffset}
+                  oninput={(e) => setTouchPadPrefs({ videoOffset: Number(e.currentTarget.value) })}
+                  class="accent-cyan-400"
+                />
+              </label>
+            </div>
 
             <div class="flex items-center justify-between gap-2 border-t border-white/10 pt-3">
               <div>

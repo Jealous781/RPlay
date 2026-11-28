@@ -12,7 +12,7 @@
   import type { InputManager } from '../input/manager';
   import { deviceMotionSupported } from '../input/motion';
   import PillarboxControls from '../input/touch/PillarboxControls.svelte';
-  import { padEdit, stopPadEditing } from '../input/touch/padPrefs.svelte';
+  import { padEdit, stopPadEditing, touchPadPrefs } from '../input/touch/padPrefs.svelte';
   import ScreenTouchpad from '../input/touch/ScreenTouchpad.svelte';
   import VirtualDualSense from '../input/touch/VirtualDualSense.svelte';
   import { StreamSession } from '../stream/client';
@@ -507,23 +507,33 @@
   }
 </script>
 
-<div class="fixed inset-0 z-10 overflow-hidden bg-black text-slate-100 select-none touch-none">
-  <!-- Fullscreen Video Element (carries audio track in HEVC mode) + WebCodecs HEVC Canvas -->
-  {#if settings.codec === 'h265'}
-    <canvas
-      bind:this={canvasEl}
-      class="h-full w-full bg-black {fitMode === 'fit' ? 'object-contain' : 'object-cover'}"
-    ></canvas>
-  {/if}
-  <video
-    bind:this={videoEl}
-    autoplay
-    playsinline
-    muted={!mediaUnlocked}
-    class={settings.codec === 'h265'
-      ? 'pointer-events-none fixed h-px w-px opacity-0'
-      : `h-full w-full bg-black ${fitMode === 'fit' ? 'object-contain' : 'object-cover'}`}
-  ></video>
+<div
+  class="fixed inset-0 z-10 overflow-hidden bg-black text-slate-100 select-none touch-none"
+  style="--rplay-video-top: calc(var(--rplay-video-base) + {touchPadPrefs.videoOffset}px);"
+>
+  <!-- Portrait pins a 16:9 video band to the top; landscape fills the screen. -->
+  <div
+    class="absolute inset-x-0 overflow-hidden bg-black {portrait
+      ? 'border-b border-white/10'
+      : 'inset-y-0'}"
+    style={portrait ? 'top: var(--rplay-video-top); height: var(--rplay-video-height);' : ''}
+  >
+    {#if settings.codec === 'h265'}
+      <canvas
+        bind:this={canvasEl}
+        class="h-full w-full bg-black {fitMode === 'fit' ? 'object-contain' : 'object-cover'}"
+      ></canvas>
+    {/if}
+    <video
+      bind:this={videoEl}
+      autoplay
+      playsinline
+      muted={!mediaUnlocked}
+      class={settings.codec === 'h265'
+        ? 'pointer-events-none fixed h-px w-px opacity-0'
+        : `h-full w-full bg-black ${fitMode === 'fit' ? 'object-contain' : 'object-cover'}`}
+    ></video>
+  </div>
 
   <!-- Prominent Initial Gesture Unlock Overlay (iOS Safari AudioContext + Video + WakeLock) -->
   {#if !mediaUnlocked}
@@ -763,9 +773,7 @@
   <!-- Collapsible Telemetry HUD -->
   {#if showHud}
     <div
-      class="pointer-events-none fixed inset-x-0 {portrait
-        ? 'top-28'
-        : 'top-2'} z-10 flex justify-center px-20 safe-pt"
+      class="pointer-events-none fixed inset-x-0 top-2 z-10 flex justify-center px-20 safe-pt"
     >
       <div
         class="pointer-events-none flex flex-wrap items-center gap-2 rounded-full border border-white/15 bg-slate-950/75 px-3.5 py-1 text-[11px] text-slate-200 shadow-lg backdrop-blur-md"

@@ -30,6 +30,8 @@ export interface TouchPadPrefs {
   triggerInvert: boolean;
   // Fraction of the trigger slide that does nothing, so light grazes release.
   triggerStart: number;
+  // Extra downward offset (px) for the portrait video band.
+  videoOffset: number;
   layout: PadLayout;
 }
 
@@ -37,6 +39,7 @@ export const TOUCH_PAD_SCALE = { min: 0.8, max: 1.4, step: 0.05 } as const;
 export const TOUCH_PAD_OPACITY = { min: 0.35, max: 1, step: 0.05 } as const;
 export const TOUCH_PAD_DEADZONE = { min: 0, max: 0.4, step: 0.02 } as const;
 export const TOUCH_PAD_TRIGGER_START = { min: 0, max: 0.5, step: 0.05 } as const;
+export const TOUCH_PAD_VIDEO_OFFSET = { min: -60, max: 120, step: 4 } as const;
 export const PAD_LAYOUT_LIMIT = 35;
 
 const GROUPS: PadGroup[] = ['triggersLeft', 'triggersRight', 'system', 'movement', 'action'];
@@ -93,6 +96,7 @@ function load(): TouchPadPrefs {
     stickCurve: 'linear',
     triggerInvert: false,
     triggerStart: 0,
+    videoOffset: 0,
     layout: zeroLayout(),
   };
 
@@ -127,6 +131,12 @@ function load(): TouchPadPrefs {
         parsed.triggerStart,
         TOUCH_PAD_TRIGGER_START.min,
         TOUCH_PAD_TRIGGER_START.max,
+        0,
+      ),
+      videoOffset: clamp(
+        parsed.videoOffset,
+        TOUCH_PAD_VIDEO_OFFSET.min,
+        TOUCH_PAD_VIDEO_OFFSET.max,
         0,
       ),
       layout: loadLayout(parsed.layout),

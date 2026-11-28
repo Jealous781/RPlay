@@ -3,6 +3,19 @@
 @layer base {
   :root {
     color-scheme: dark;
+    /* Portrait video deck. The base clears the safe area (with a gutter) and,
+       in a standalone PWA, a minimum because iOS can report an inset smaller
+       than the blurred status bar it draws. The user offset is applied by the
+       stream and preview roots. */
+    --rplay-video-base: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+    --rplay-video-height: 56.25vw;
+    --rplay-video-top: var(--rplay-video-base);
+  }
+
+  @media (display-mode: standalone), (display-mode: fullscreen) {
+    :root {
+      --rplay-video-base: calc(max(env(safe-area-inset-top, 0px), 3.75rem) + 0.75rem);
+    }
   }
 
   html,

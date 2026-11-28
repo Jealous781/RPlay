@@ -14,7 +14,7 @@
   import { InputManager } from './input/manager';
   import ControllerModal from './ui/ControllerModal.svelte';
   import VirtualDualSense from './input/touch/VirtualDualSense.svelte';
-  import { padEdit } from './input/touch/padPrefs.svelte';
+  import { padEdit, touchPadPrefs } from './input/touch/padPrefs.svelte';
   import Dashboard from './ui/Dashboard.svelte';
   import PairingWizard from './ui/PairingWizard.svelte';
   import StreamView from './ui/StreamView.svelte';
@@ -343,7 +343,21 @@
 
 <!-- Layout editing without a stream: a dark stage holding the real pad. -->
 {#if padEdit.active && !activeConsole}
-  <div class="fixed inset-0 z-40 bg-slate-950">
+  <div
+    class="fixed inset-0 z-40 bg-slate-950"
+    style="--rplay-video-top: calc(var(--rplay-video-base) + {touchPadPrefs.videoOffset}px);"
+  >
+    <!-- Mirrors the stream's portrait video band so the preview matches. -->
+    <div
+      class="pointer-events-none absolute inset-x-0 hidden border-b border-white/10 bg-black portrait:block"
+      style="top: var(--rplay-video-top); height: var(--rplay-video-height);"
+    >
+      <span
+        class="absolute inset-x-0 bottom-2 text-center text-[10px] font-semibold uppercase tracking-[0.25em] text-slate-600"
+      >
+        Video
+      </span>
+    </div>
     <VirtualDualSense {inputManager} railsOpen={false} />
   </div>
 {/if}

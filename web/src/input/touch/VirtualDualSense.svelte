@@ -48,11 +48,15 @@
   const mirrored = $derived(touchPadPrefs.handedness === 'left');
   const editing = $derived(padEdit.active);
 
-  // With the rails open the clusters stay clear of them; collapsed, they spread
-  // out to the screen edges. Portrait never has room for side rails, so it
-  // always uses the edge layout.
+  // In portrait the video owns the top 16:9 band, so the deck (and the pad's
+  // controls) start below it. With the rails open the clusters stay clear of
+  // them; collapsed, they spread out to the screen edges.
   const padInsets = $derived(
-    `padding-top: calc(env(safe-area-inset-top, 0px) + 0.75rem); padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem); ${
+    `padding-top: ${
+      portrait
+        ? 'calc(var(--rplay-video-top) + var(--rplay-video-height) + 0.75rem)'
+        : 'calc(env(safe-area-inset-top, 0px) + 0.75rem)'
+    }; padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem); ${
       railsOpen && !portrait
         ? 'padding-left: calc(env(safe-area-inset-left, 0px) + 6rem); padding-right: calc(env(safe-area-inset-right, 0px) + 6rem);'
         : 'padding-left: calc(env(safe-area-inset-left, 0px) + 0.75rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.75rem);'
