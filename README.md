@@ -71,7 +71,7 @@ For full protocol details, byte layouts, and WebRTC signaling flows, see [docs/A
 
 ## Quickstart
 
-RPlay builds `libchiaki` from the `third_party/chiaki-ng` git submodule. Clone with `--recurse-submodules`, or run this once in an existing clone before building:
+The published image is self-contained. To build from source instead, `libchiaki` comes from the `third_party/chiaki-ng` git submodule — clone with `--recurse-submodules`, or run this once in an existing clone before building:
 
 ```bash
 git submodule update --init --recursive
@@ -82,8 +82,8 @@ git submodule update --init --recursive
 Run RPlay as its own standalone Tailscale node: automatic HTTPS TLS on `:443`, WebRTC over `tsnet`, and `WhoIs` identity checks — no host Tailscale CLI or `tailscale serve` required.
 
 ```bash
-# Build the image once
-docker build -t rplay:dev .
+# Pull the published multi-arch image (linux/amd64, linux/arm64)
+docker pull ghcr.io/domgrimm/rplay:latest
 
 # Headless container enrollment with a Tailscale auth key.
 # Omit TS_AUTHKEY to print an interactive auth URL in the logs instead.
@@ -93,10 +93,12 @@ docker run -d --name rplay --restart unless-stopped \
   -e RPLAY_TSNET=true \
   -e RPLAY_TSNET_HOSTNAME=rplay \
   -e TS_AUTHKEY="tskey-auth-..." \
-  rplay:dev
+  ghcr.io/domgrimm/rplay:latest
 ```
 
 Open `https://rplay.<tailnet>.ts.net`. Add `-e RPLAY_ALLOWED_USERS="you@example.com"` to limit access to specific tailnet identities.
+
+> Prefer to build from source? Run `docker build -t rplay:dev .` and use `rplay:dev` in place of `ghcr.io/domgrimm/rplay:latest`.
 
 ### Option 2: Docker Compose + Host `tailscale serve`
 
@@ -231,7 +233,13 @@ Pushing a version tag publishes a multi-arch (`linux/amd64`, `linux/arm64`) imag
 git tag v1.0.0 && git push origin v1.0.0
 ```
 
-The image is tagged `1.0.0`, `1.0` and `latest`, and reports its version and source link in the dashboard footer. For local builds, `make build` and `make docker` take `VERSION=` and `SOURCE_URL=`.
+Images are public and tagged `1.0.0`, `1.0` and `latest`:
+
+```bash
+docker pull ghcr.io/domgrimm/rplay:latest
+```
+
+See [Option 1](#option-1-embedded-tsnet-recommended) for a ready-to-run command. The image reports its version and source link in the dashboard footer. For local builds, `make build` and `make docker` take `VERSION=` and `SOURCE_URL=`.
 
 RPlay is licensed under the AGPL, which asks you to offer the source of what you run to the people who use it over the network. If you deploy a modified build, point `--source-url` (or `SOURCE_URL` at build time) at your changes.
 
