@@ -3,7 +3,9 @@
   import { PSButton, type ControllerKind, type ControllerProfile, type ResponseCurve } from '../api/types';
   import type { ControllerState } from '../input/canonical';
   import type { ConnectedGamepadInfo } from '../input/gamepad';
+  import type { KbmConfig, KbmPresence } from '../input/kbm';
   import type { InputManager } from '../input/manager';
+  import KeyboardMouseSettings from './KeyboardMouseSettings.svelte';
   import { createDefaultProfile } from '../input/profiles';
   import {
     TOUCH_PAD_DEADZONE,
@@ -31,6 +33,9 @@
     activeController: ActiveControllerInfo | null;
     connectedGamepads: ConnectedGamepadInfo[];
     inputManager: InputManager;
+    kbmPresence: KbmPresence;
+    kbmConfig: KbmConfig;
+    onKbmConfigChange: (next: KbmConfig) => void;
     onClose: () => void;
     onSaveProfile: (profile: ControllerProfile) => Promise<void>;
   }
@@ -41,9 +46,20 @@
     activeController,
     connectedGamepads,
     inputManager,
+    kbmPresence,
+    kbmConfig,
+    onKbmConfigChange,
     onClose,
     onSaveProfile,
   }: Props = $props();
+
+  const kbmDetected = $derived(kbmPresence.keyboard || kbmPresence.mouse);
+  // With only a keyboard and mouse, their settings matter most, so they lead.
+  const kbmFirst = $derived(kbmDetected && !activeController && connectedGamepads.length === 0);
+
+  function scrollToKbm(): void {
+    document.getElementById('kbm-settings')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   const CANONICAL_BUTTONS: Array<{
     key: keyof typeof PSButton;
@@ -413,10 +429,10 @@
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
         <div>
           <h2 id="controller-modal-title" class="text-lg font-bold text-white">
-            Controller &amp; Touch Settings
+            Controller, Keyboard &amp; Touch Settings
           </h2>
           <p class="text-xs text-slate-400">
-            Physical controllers, the on-screen touch pad, mapping, layout and haptics.
+            Physical controllers, keyboard &amp; mouse, the on-screen touch pad, mapping, layout and haptics.
           </p>
         </div>
         <button
@@ -434,7 +450,7 @@
           <div class="text-sm font-semibold text-white">
             Detected Controllers
           </div>
-          {#if activeController || connectedGamepads.length > 0}
+          {#if activeController || connectedGamepads.length > 0 || kbmDetected}
             <div class="mt-2 flex flex-col gap-1.5">
               {#if activeController?.webhid}
                 <div class="flex items-center justify-between gap-2 rounded-lg border border-cyan-400/25 bg-cyan-500/10 px-2.5 py-1.5 text-xs">
@@ -452,6 +468,24 @@
                   </span>
                 </div>
               {/each}
+              {#if kbmDetected}
+                <div class="flex items-center justify-between gap-2 rounded-lg border border-fuchsia-400/25 bg-fuchsia-500/10 px-2.5 py-1.5 text-xs">
+                  <span class="truncate font-semibold text-fuchsia-300">
+                    {kbmPresence.keyboard && kbmPresence.mouse
+                      ? 'Keyboard & mouse'
+                      : kbmPresence.keyboard
+                        ? 'Keyboard'
+                        : 'Mouse'}
+                  </span>
+                  <button
+                    type="button"
+                    onclick={scrollToKbm}
+                    class="shrink-0 rounded bg-fuchsia-500/20 px-1.5 py-0.5 text-[11px] font-medium text-fuchsia-300 hover:bg-fuchsia-500/30"
+                  >
+                    {kbmConfig.enabled ? 'Configure' : 'Off · Configure'}
+                  </button>
+                </div>
+              {/if}
             </div>
           {:else}
             <p class="mt-2 text-xs text-slate-400">
@@ -552,6 +586,17 @@
           </div>
         </div>
       </div>
+
+      {#if kbmFirst}
+        <div class="mt-4">
+          <KeyboardMouseSettings
+            config={kbmConfig}
+            presence={kbmPresence}
+            {inputManager}
+            onChange={onKbmConfigChange}
+          />
+        </div>
+      {/if}
 
       <!-- Deadzone, Response Curve, Backbone Chords, Nintendo Swap -->
       <div class="mt-4 grid gap-4 md:grid-cols-2">
@@ -976,6 +1021,17 @@
           {/each}
         </div>
       </div>
+
+      {#if !kbmFirst}
+        <div class="mt-4">
+          <KeyboardMouseSettings
+            config={kbmConfig}
+            presence={kbmPresence}
+            {inputManager}
+            onChange={onKbmConfigChange}
+          />
+        </div>
+      {/if}
 
       {#if saveError}
         <div class="mt-3 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">

@@ -32,6 +32,7 @@ RPlay bridges your local PS4/PS5 directly to any modern browser over a **zero-tr
   - **Nintendo (Switch Pro / Joy-Con):** Automatic VID `0x057e` detection and positional vs. labeled face-button swap toggle.
   - **DInput & Generic Pads:** Built-in `SDL_GameControllerDB` parser, VID/PID matching (Chromium & Firefox ID formats), radial deadzones, response curves (`linear`, `precise`, `aggressive`), and an interactive browser remapper.
   - **Sony DualSense / DS4 & Switch Pro WebHID:** Opt-in Desktop Chromium WebHID drivers for native 2-point touchpad, 6-axis IMU, PS/MicMute capture, rumble, DualSense lightbar, and adaptive trigger reports.
+  - **Keyboard & Mouse:** Detected on first use (or up front on desktops) and played as a DualSense. Every key, mouse button and wheel direction can be rebound (two per action, labelled for the user's keyboard layout), with **Mouse aim** and **Keyboard only** presets. Click the stream to capture the mouse (Pointer Lock; `Esc` releases it). Mouse speed then steers the right stick, as with Steam Input's joystick camera, with sensitivity, a vertical ratio, an anti-deadzone, a response curve, smoothing and raw (unaccelerated) input. Also: a Walk key for half-speed movement, last-key-wins on opposite directions, and Keyboard Lock in Chromium fullscreen so bound keys like `Tab` reach the game. iPhone/iPad Safari lack Pointer Lock, so there the mouse can only press buttons.
   - **Controller-Free Touch Fallback:** Toggleable full on-screen `VirtualDualSense` overlay with floating sticks, a glide D-pad, analog triggers and a central touchpad, laid out side-by-side in landscape and stacked below the video in portrait, with a user-adjustable video position. Its size and opacity can be set per orientation, with left-handed mirroring, floating or fixed stick bases, stick deadzone and response curves, trigger direction and start point, and a drag-to-arrange layout — all in **Controller & Touch Settings** on the dashboard, where the layout editor opens on a preview screen even without a stream.
 - **Mock Console Mode (`--mock`):** Built-in deterministic mock PS5 emitting a 30 fps H.264 bitstream, silent 20 ms Opus frames, and `L2+R2` rumble feedback for testing without a physical console.
 
@@ -226,6 +227,7 @@ Chord mode can be toggled or customized per controller inside the **Controller C
 | **Nintendo Switch Pro / Joy-Con** | Tier 1 (Gamepad API) + Tier 2 (WebHID) | Auto VID `0x057e` detection, positional vs. labeled face-button swap; Switch Pro gyro via WebHID |
 | **DInput / Generic (8BitDo, Logitech, etc.)** | Tier 1 (Gamepad API + `SDL_GameControllerDB`) | VID/PID & hat axis (`h0.*`) mapping + interactive per-button remapper UI |
 | **Sony DualSense / Edge / DualShock 4** | Tier 1 (Gamepad API) + Tier 2 (WebHID) | Standard play everywhere (incl. iOS BT); Desktop Chromium WebHID adds 2-point touchpad, 6-axis IMU, PS/Mute, LED, adaptive triggers & rumble |
+| **Keyboard & Mouse** | Keyboard events + Pointer Lock | Rebindable keys/mouse buttons/wheel, mouse-to-stick aiming, Walk modifier; mouse aiming needs Pointer Lock (not iOS/iPadOS Safari) |
 
 ---
 

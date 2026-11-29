@@ -11,6 +11,7 @@
     StreamSettings,
   } from './api/types';
   import type { ConnectedGamepadInfo } from './input/gamepad';
+  import type { KbmConfig, KbmPresence } from './input/kbm';
   import { InputManager } from './input/manager';
   import ControllerModal from './ui/ControllerModal.svelte';
   import VirtualDualSense from './input/touch/VirtualDualSense.svelte';
@@ -97,11 +98,14 @@
   const padKey = (gp: ConnectedGamepadInfo): string => `${gp.index}:${gp.id}`;
   let activeController = $state<ActiveControllerInfo | null>(null);
 
+  let kbmPresence = $state<KbmPresence>({ keyboard: false, mouse: false, pointerLock: false });
+
   const inputManager = new InputManager({
     onFrame: (frame) => {
       frameSink?.(frame);
     },
-    onControllersChange: ({ gamepads, webhid }) => {
+    onControllersChange: ({ gamepads, webhid, kbm }) => {
+      kbmPresence = kbm;
       connectedGamepads = gamepads;
       const current = new Set(gamepads.map(padKey));
       for (const key of profiledPads) {
@@ -133,6 +137,16 @@
       }
     },
   });
+
+  kbmPresence = inputManager.getKbmPresence();
+  // Keyboard & mouse bindings live on this device (localStorage), unlike
+  // gamepad profiles: they depend on this keyboard's layout and this mouse.
+  let kbmConfig = $state<KbmConfig>(inputManager.getKbmConfig());
+
+  function handleKbmConfigChange(next: KbmConfig): void {
+    inputManager.setKbmConfig($state.snapshot(next) as KbmConfig);
+    kbmConfig = inputManager.getKbmConfig();
+  }
 
   // Persist stream settings cleanly
   $effect(() => {
@@ -301,6 +315,9 @@
     settings={streamSettings}
     {inputManager}
     {activeController}
+    {kbmPresence}
+    {kbmConfig}
+    overlayOpen={controllerModalOpen || pairingOpen}
     onSetFrameSink={(sink) => (frameSink = sink)}
     onExit={() => (activeConsole = null)}
     onOpenControllerModal={() => (controllerModalOpen = true)}
@@ -368,6 +385,9 @@
   {activeController}
   {connectedGamepads}
   {inputManager}
+  {kbmPresence}
+  {kbmConfig}
+  onKbmConfigChange={handleKbmConfigChange}
   onClose={() => (controllerModalOpen = false)}
   onSaveProfile={handleSaveProfile}
 />

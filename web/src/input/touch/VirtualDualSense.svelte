@@ -441,6 +441,7 @@
 {/snippet}
 
 <div
+  data-no-pointer-lock
   class="pointer-events-none fixed inset-0 z-[25] flex flex-col justify-between select-none touch-none"
   style="opacity: {padOpacity}; transition: padding 200ms ease; {padInsets}"
   aria-label="Virtual DualSense overlay"

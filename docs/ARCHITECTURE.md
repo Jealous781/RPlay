@@ -112,6 +112,14 @@ Used identically by Go ([internal/protocol/types.go](internal/protocol/types.go)
 | `17` | `0x00020000` | `Touchpad` (click) |
 | `18` | `0x00040000` | `MicMute` |
 
+
+### Keyboard & Mouse Translation ([web/src/input/kbm.ts](../web/src/input/kbm.ts))
+Keyboard and mouse input becomes one more `ControllerState` source in `InputManager.composeState()`. The 42-byte frame is unchanged.
+- **Bindings:** `KbmConfig` maps each action (19 buttons, 4+4 stick directions, `walk`) to at most two inputs. Keys are stored as `KeyboardEvent.code` (layout-independent), mouse buttons as `Mouse0..4`, the wheel as `WheelUp`/`WheelDown`. One input drives one action. `Escape` (always releases Pointer Lock), Meta/OS keys and `CapsLock` cannot be bound. The config lives in `localStorage` (`rplay_kbm_config_v1`) and goes through `sanitizeKbmConfig()` on every load and save.
+- **Capture gating:** Keys map only while the stream is in front (`setKeyboardCaptureActive`) or the settings test area holds the pointer (`setKbmTestCapture`). Mouse input also needs `document.pointerLockElement`. Ctrl/Alt chords are treated as browser shortcuts and release all held inputs, unless that modifier is itself bound and held.
+- **Mouse → stick:** Motion samples (`pointerrawupdate` where it reports movement, otherwise `mousemove`) are summed over a sliding `smoothingMs` window to get speed in counts/s. `mouseStickVector()` scales speed by `sensitivity / 3000`, applies the Y ratio and inversion, raises the radial magnitude to the power `curve`, and remaps it onto `[antiDeadzone, 1]`. An 8 ms timer emits while samples remain in the window, so the stick returns to centre one window after the mouse stops. `requestPointerCapture()` tries `unadjustedMovement: true` first and falls back to a plain lock.
+- **Digital details:** Opposite directions resolve to the key pressed last. Each wheel notch (50 px of accumulated delta) queues a 70 ms press and a 50 ms gap, up to 3 notches deep. Bound L2/R2 inputs send `255`.
+
 ---
 
 ## 4. HTTP REST, WebSocket & Control DataChannel APIs

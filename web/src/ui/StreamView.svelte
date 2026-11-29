@@ -9,6 +9,13 @@
     StreamSettings,
     StreamStats,
   } from '../api/types';
+  import {
+    KBM_ACTIONS,
+    isMouseCode,
+    requestPointerCapture,
+    type KbmConfig,
+    type KbmPresence,
+  } from '../input/kbm';
   import type { InputManager } from '../input/manager';
   import { deviceMotionSupported } from '../input/motion';
   import PillarboxControls from '../input/touch/PillarboxControls.svelte';
@@ -36,6 +43,10 @@
     settings: StreamSettings;
     inputManager: InputManager;
     activeController: ActiveControllerInfo | null;
+    kbmPresence: KbmPresence;
+    kbmConfig: KbmConfig;
+    // A dialog (controller settings, pairing) is over the stream.
+    overlayOpen?: boolean;
     onSetFrameSink: (sink: ((frame: Uint8Array) => void) | null) => void;
     onExit: () => void;
     onOpenControllerModal: () => void;
@@ -46,6 +57,9 @@
     settings,
     inputManager,
     activeController,
+    kbmPresence,
+    kbmConfig,
+    overlayOpen = false,
     onSetFrameSink,
     onExit,
     onOpenControllerModal,
@@ -99,6 +113,7 @@
     }
   }
 
+  let rootEl = $state<HTMLDivElement | null>(null);
   let videoEl = $state<HTMLVideoElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let mediaUnlocked = $state(false);
@@ -154,6 +169,11 @@
   let keyboardOpen = $state(false);
   let keyboardText = $state('');
   let keyboardInput = $state<HTMLInputElement | null>(null);
+
+  // Pointer lock held by the stream for mouse aiming.
+  let mouseLocked = $state(false);
+  let mouseLockNotice = $state(false);
+  let mouseLockNoticeTimer: ReturnType<typeof setTimeout> | null = null;
 
   // The session is over for this client; only Reconnect or leaving remain.
   const sessionOver = $derived(
@@ -303,11 +323,82 @@
 
   // The keyboard drives the controller only while the stream itself has focus:
   // overlays with buttons or text fields need Enter, Space and typing back.
+  const inputCapture = $derived(
+    mediaUnlocked && !sessionBlocked && !pinPrompt && !keyboardOpen && !overlayOpen
+  );
   $effect(() => {
-    const capture = mediaUnlocked && !sessionBlocked && !pinPrompt && !keyboardOpen;
-    inputManager.setKeyboardCaptureActive(capture);
+    inputManager.setKeyboardCaptureActive(inputCapture);
   });
   $effect(() => () => inputManager.setKeyboardCaptureActive(false));
+
+  // Mouse input needs the pointer locked to the stream: only then does the
+  // browser report unbounded movement and keep clicks away from the page.
+  const mouseMapped = $derived(
+    kbmConfig.enabled &&
+      (kbmConfig.mouse.target !== 'off' ||
+        KBM_ACTIONS.some((a) => kbmConfig.bindings[a].some(isMouseCode)))
+  );
+  const mouseCaptureAvailable = $derived(mouseMapped && kbmPresence.pointerLock);
+
+  $effect(() => {
+    const el = rootEl;
+    const sync = (): void => {
+      const locked = el !== null && document.pointerLockElement === el;
+      if (locked && !untrack(() => mouseLocked)) {
+        mouseLockNotice = true;
+        if (mouseLockNoticeTimer !== null) clearTimeout(mouseLockNoticeTimer);
+        mouseLockNoticeTimer = setTimeout(() => {
+          mouseLockNotice = false;
+          mouseLockNoticeTimer = null;
+        }, 3000);
+      }
+      mouseLocked = locked;
+    };
+    sync();
+    document.addEventListener('pointerlockchange', sync);
+    return () => document.removeEventListener('pointerlockchange', sync);
+  });
+  $effect(() => () => {
+    if (mouseLockNoticeTimer !== null) clearTimeout(mouseLockNoticeTimer);
+    if (rootEl && document.pointerLockElement === rootEl) document.exitPointerLock();
+  });
+
+  // Overlays need the cursor back.
+  $effect(() => {
+    if ((!inputCapture || !mouseCaptureAvailable) && mouseLocked) {
+      document.exitPointerLock();
+    }
+  });
+
+  // In fullscreen, Chromium's Keyboard Lock lets bound keys such as Tab or
+  // Ctrl+W reach the game instead of the browser. Escape is never bound, so
+  // a short press still releases the mouse.
+  $effect(() => {
+    const kb = (navigator as Navigator & {
+      keyboard?: { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void };
+    }).keyboard;
+    if (!isFullscreen || !mouseLocked || !kbmConfig.enabled || typeof kb?.lock !== 'function') return;
+    const codes = KBM_ACTIONS.flatMap((a) => kbmConfig.bindings[a]).filter((c) => !isMouseCode(c));
+    kb.lock(codes).catch(() => {});
+    return () => kb.unlock?.();
+  });
+
+  // A mouse click on the stream itself (not a control) captures the mouse.
+  function handleStreamPointerDown(e: PointerEvent): void {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    if (!rootEl || !inputCapture || !mouseCaptureAvailable || document.pointerLockElement) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (
+      target?.closest(
+        'button, a, input, select, textarea, label, [role="dialog"], [data-no-pointer-lock]'
+      )
+    ) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    void requestPointerCapture(rootEl, kbmConfig.mouse.rawInput);
+  }
 
   // Persist screen touchpad preference cleanly
   $effect(() => {
@@ -605,7 +696,11 @@
 </script>
 
 <div
-  class="fixed inset-0 z-10 overflow-hidden bg-black text-slate-100 select-none touch-none"
+  bind:this={rootEl}
+  onpointerdowncapture={handleStreamPointerDown}
+  class="fixed inset-0 z-10 overflow-hidden bg-black text-slate-100 select-none touch-none {mouseLocked
+    ? 'cursor-none'
+    : ''}"
   style="--rplay-video-top: calc(var(--rplay-video-base) + {touchPadPrefs.videoOffset}px);"
 >
   <!-- Portrait pins a 16:9 video band to the top; landscape fills the screen. -->
@@ -699,6 +794,26 @@
       >
         <span class="h-2 w-2 rounded-full bg-amber-400 animate-ping"></span>
         <span>Waking the console from rest mode…</span>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Keyboard & mouse: how to capture and release the mouse -->
+  {#if inputCapture && mouseCaptureAvailable && kbmPresence.mouse && (!mouseLocked || mouseLockNotice)}
+    <div class="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex justify-center px-4 safe-pb">
+      <div
+        role="status"
+        class="flex items-center gap-2 rounded-full border border-white/15 bg-slate-950/80 px-4 py-1.5 text-xs font-semibold text-slate-100 shadow-lg backdrop-blur-md"
+      >
+        <svg class="h-3.5 w-3.5 text-cyan-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <rect x="6" y="3" width="12" height="18" rx="6" />
+          <path d="M12 7v4" />
+        </svg>
+        {#if mouseLocked}
+          <span>Mouse captured · press <kbd class="rounded bg-white/15 px-1 font-mono">Esc</kbd> to release</span>
+        {:else}
+          <span>Click the stream to use your mouse</span>
+        {/if}
       </div>
     </div>
   {/if}
