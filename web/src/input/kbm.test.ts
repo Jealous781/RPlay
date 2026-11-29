@@ -202,6 +202,7 @@ describe('KbmMapper', () => {
   it('turns mouse speed into right-stick deflection that settles after the window', () => {
     const m = mapper((c) => {
       c.mouse.smoothingMs = 40;
+      c.mouse.sensitivity = 1;
     });
     // 40 counts in a 40 ms window = 1000 counts/s.
     m.addMouseMotion(20, 0, 0);

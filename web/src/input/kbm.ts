@@ -200,7 +200,7 @@ export interface KbmConfig {
 export const MOUSE_FULL_SPEED = 3000;
 
 export const KBM_RANGES = {
-  sensitivity: { min: 0.1, max: 5, step: 0.05 },
+  sensitivity: { min: 0.1, max: 10, step: 0.05 },
   yRatio: { min: 0.25, max: 4, step: 0.05 },
   antiDeadzone: { min: 0, max: 0.5, step: 0.01 },
   curve: { min: 0.5, max: 2, step: 0.05 },
@@ -210,7 +210,7 @@ export const KBM_RANGES = {
 
 export const DEFAULT_MOUSE_SETTINGS: Readonly<KbmMouseSettings> = {
   target: 'right',
-  sensitivity: 1,
+  sensitivity: 3,
   yRatio: 1,
   invertY: false,
   antiDeadzone: 0.2,
