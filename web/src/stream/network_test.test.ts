@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { median, networkVerdict } from './network_test';
+import { median, networkVerdict, pickResolutionForNetwork } from './network_test';
 
 describe('median', () => {
   it('handles odd, even and empty samples', () => {
@@ -29,5 +29,15 @@ describe('networkVerdict', () => {
   it('treats a zero bitrate setting as a 15 Mbps reference', () => {
     expect(networkVerdict(30, 17, 0)).toBe('good');
     expect(networkVerdict(30, 8, 0)).toBe('poor');
+  });
+});
+
+describe('pickResolutionForNetwork', () => {
+  it('maps throughput and latency to matching preset tiers', () => {
+    expect(pickResolutionForNetwork(20, 25)).toBe('1080p');
+    expect(pickResolutionForNetwork(95, 25)).toBe('720p');
+    expect(pickResolutionForNetwork(30, 11)).toBe('720p');
+    expect(pickResolutionForNetwork(40, 6)).toBe('540p');
+    expect(pickResolutionForNetwork(40, 3)).toBe('360p');
   });
 });

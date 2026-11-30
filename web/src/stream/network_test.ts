@@ -9,7 +9,17 @@ export interface NetworkTestResult {
 
 const SPEEDTEST_PATH = '/api/speedtest';
 const DOWNLOAD_BUDGET_MS = 2_000;
+const AUTO_PROBE_DOWNLOAD_BUDGET_MS = 750;
 const DOWNLOAD_MAX_BYTES = 32 * 1024 * 1024;
+
+export type AutoPickedResolution = '360p' | '540p' | '720p' | '1080p';
+
+export interface AutoProbeResult {
+  rttMs: number;
+  mbps: number;
+  initialBandwidthKbps: number;
+  resolution: AutoPickedResolution;
+}
 
 export function median(values: number[]): number {
   if (!values.length) return 0;
@@ -42,10 +52,13 @@ async function fetchNoStore(fetchImpl: typeof fetch, url: string): Promise<Respo
   return res;
 }
 
-/** Median round trip of four tiny requests, after the connection is warm. */
-export async function measureLatency(fetchImpl: typeof fetch = fetch): Promise<number> {
+/** Median round trip of tiny requests, after the connection is warm. */
+export async function measureLatency(
+  fetchImpl: typeof fetch = fetch,
+  count = 4,
+): Promise<number> {
   const samples: number[] = [];
-  for (let i = 0; i < 4; i += 1) {
+  for (let i = 0; i < count; i += 1) {
     const start = performance.now();
     const res = await fetchNoStore(fetchImpl, `${SPEEDTEST_PATH}?bytes=0&t=${Date.now()}-${i}`);
     await res.arrayBuffer();
@@ -54,9 +67,10 @@ export async function measureLatency(fetchImpl: typeof fetch = fetch): Promise<n
   return Math.round(median(samples));
 }
 
-/** Downloads for at most two seconds and reports the achieved throughput. */
+/** Downloads for at most budgetMs and reports the achieved throughput. */
 export async function measureDownload(
   fetchImpl: typeof fetch = fetch,
+  budgetMs = DOWNLOAD_BUDGET_MS,
 ): Promise<{ mbps: number; bytes: number }> {
   const res = await fetchNoStore(
     fetchImpl,
@@ -71,7 +85,7 @@ export async function measureDownload(
     return { mbps: (buffer.byteLength * 8) / (ms / 1000) / 1e6, bytes: buffer.byteLength };
   }
 
-  const deadline = started + DOWNLOAD_BUDGET_MS;
+  const deadline = started + budgetMs;
   let bytes = 0;
   for (;;) {
     const { done, value } = await reader.read();
@@ -87,6 +101,13 @@ export async function measureDownload(
   return { mbps: (bytes * 8) / (ms / 1000) / 1e6, bytes };
 }
 
+export function pickResolutionForNetwork(rttMs: number, mbps: number): AutoPickedResolution {
+  if (mbps >= 16 && rttMs <= 80) return '1080p';
+  if (mbps >= 9 && rttMs <= 120) return '720p';
+  if (mbps >= 4.5) return '540p';
+  return '360p';
+}
+
 export async function runNetworkTest(
   targetKbps: number,
   fetchImpl: typeof fetch = fetch,
@@ -98,4 +119,20 @@ export async function runNetworkTest(
   const { mbps, bytes } = await measureDownload(fetchImpl);
   const rounded = Math.round(mbps * 10) / 10;
   return { rttMs, mbps: rounded, bytes, verdict: networkVerdict(rttMs, rounded, targetKbps) };
+}
+
+/** Runs a fast pre-stream probe used when resolution is set to "auto". */
+export async function measureAutoStartProbe(
+  fetchImpl: typeof fetch = fetch,
+): Promise<AutoProbeResult> {
+  await fetchNoStore(fetchImpl, `${SPEEDTEST_PATH}?bytes=0&t=warm`);
+  const rttMs = await measureLatency(fetchImpl, 3);
+  const { mbps } = await measureDownload(fetchImpl, AUTO_PROBE_DOWNLOAD_BUDGET_MS);
+  const rounded = Math.round(mbps * 10) / 10;
+  return {
+    rttMs,
+    mbps: rounded,
+    initialBandwidthKbps: Math.max(0, Math.round(mbps * 1000)),
+    resolution: pickResolutionForNetwork(rttMs, rounded),
+  };
 }

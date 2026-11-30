@@ -21,6 +21,7 @@ import (
 // and lets a test fire engine events on demand.
 type fakeEngine struct {
 	mu       sync.Mutex
+	configs  []remoteplay.SessionConfig
 	sessions []*fakeSession
 }
 
@@ -29,9 +30,10 @@ type fakeSession struct {
 	states  chan protocol.ControllerState
 	stopped atomic.Bool
 
-	mu       sync.Mutex
-	pins     []string
-	keyboard []string
+	mu         sync.Mutex
+	pins       []string
+	keyboard   []string
+	congestion []float64
 }
 
 func (e *fakeEngine) Name() string { return "fake" }
@@ -46,9 +48,10 @@ func (e *fakeEngine) Register(context.Context, protocol.RegisterRequest) (*proto
 	return nil, errors.New("not implemented")
 }
 
-func (e *fakeEngine) StartSession(_ context.Context, _ remoteplay.SessionConfig, cb remoteplay.SessionCallbacks) (remoteplay.Session, error) {
+func (e *fakeEngine) StartSession(_ context.Context, cfg remoteplay.SessionConfig, cb remoteplay.SessionCallbacks) (remoteplay.Session, error) {
 	s := &fakeSession{cb: cb, states: make(chan protocol.ControllerState, 256)}
 	e.mu.Lock()
+	e.configs = append(e.configs, cfg)
 	e.sessions = append(e.sessions, s)
 	e.mu.Unlock()
 	return s, nil
@@ -69,8 +72,13 @@ func (s *fakeSession) SetControllerState(state protocol.ControllerState) {
 func (s *fakeSession) SetMicMuted(bool) error  { return nil }
 func (s *fakeSession) SendMicPCM([]byte) error { return nil }
 func (s *fakeSession) RequestKeyframe()        {}
-func (s *fakeSession) SendSleep() error        { return nil }
-func (s *fakeSession) Stop() error             { s.stopped.Store(true); return nil }
+func (s *fakeSession) SetClientCongestion(loss float64) {
+	s.mu.Lock()
+	s.congestion = append(s.congestion, loss)
+	s.mu.Unlock()
+}
+func (s *fakeSession) SendSleep() error { return nil }
+func (s *fakeSession) Stop() error      { s.stopped.Store(true); return nil }
 
 func (s *fakeSession) SetLoginPIN(pin string) error {
 	s.mu.Lock()
@@ -801,5 +809,39 @@ func TestDeadmanTimer(t *testing.T) {
 	session.waitForButtons(t, 0)
 	if waited := time.Since(stoppedAt); waited < inputDeadmanTimeout*8/10 {
 		t.Fatalf("controller zeroed after %s, before the %s timeout", waited, inputDeadmanTimeout)
+	}
+}
+
+func TestAutoResolutionSettingsAndInitialBandwidth(t *testing.T) {
+	if !sameStreamSettings(
+		protocol.StreamSettings{Resolution: "auto", FPS: 60},
+		protocol.StreamSettings{Resolution: "AUTO", FPS: 60},
+	) {
+		t.Fatalf("expected case-insensitive auto settings to match")
+	}
+	if sameStreamSettings(
+		protocol.StreamSettings{Resolution: "auto", FPS: 60},
+		protocol.StreamSettings{Resolution: "1080p", FPS: 60},
+	) {
+		t.Fatalf("auto must not match fixed 1080p")
+	}
+
+	mgr, engine := newTestManager(t, time.Minute)
+	client := newTestClient(t, mgr, "conn-a")
+	client.start(func(req *StartRequest) {
+		req.Settings.Resolution = "auto"
+		req.InitialBandwidthKbps = 11200
+	})
+
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if len(engine.configs) != 1 {
+		t.Fatalf("started %d sessions, want 1", len(engine.configs))
+	}
+	if engine.configs[0].Settings.Resolution != "auto" {
+		t.Errorf("resolution = %q, want auto", engine.configs[0].Settings.Resolution)
+	}
+	if engine.configs[0].InitialBandwidthKbps != 11200 {
+		t.Errorf("InitialBandwidthKbps = %d, want 11200", engine.configs[0].InitialBandwidthKbps)
 	}
 }

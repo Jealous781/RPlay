@@ -55,6 +55,7 @@ typedef struct rplay_session_config_t {
 	int codec;
 	bool enable_dualsense;
 	bool enable_keyboard;
+	bool adaptive_resolutions;
 } RPlaySessionConfig;
 
 typedef struct rplay_session_t RPlaySession;
@@ -90,6 +91,7 @@ ChiakiErrorCode rplay_session_set_controller_state(RPlaySession *s, const Chiaki
 ChiakiErrorCode rplay_session_toggle_mic(RPlaySession *s, bool muted);
 ChiakiErrorCode rplay_session_send_mic_pcm(RPlaySession *s, const uint8_t *mono_pcm_le, size_t byte_len);
 ChiakiErrorCode rplay_session_request_keyframe(RPlaySession *s);
+void rplay_session_set_client_congestion(RPlaySession *s, double loss);
 ChiakiErrorCode rplay_session_goto_sleep(RPlaySession *s);
 ChiakiErrorCode rplay_session_set_login_pin(RPlaySession *s, const char *pin);
 ChiakiErrorCode rplay_session_keyboard_set_text(RPlaySession *s, const char *text);

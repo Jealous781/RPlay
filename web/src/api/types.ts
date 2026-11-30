@@ -60,7 +60,7 @@ export interface PSNLookupRequest {
 }
 
 export interface StreamSettings {
-  resolution: '540p' | '720p' | '1080p';
+  resolution: 'auto' | '360p' | '540p' | '720p' | '1080p';
   fps: 30 | 60;
   bitrate: number; // kbps, 0 = auto
   codec: 'h264' | 'h265';
@@ -114,7 +114,14 @@ export interface ControllerProfile {
 // `sessionId` comes from the server's answer and proves ownership of a session
 // when the client reconnects. `takeover` claims a console another device is using.
 export type SignalingClientMessage =
-  | { type: 'start'; settings: StreamSettings; sdpOffer: string; sessionId?: string; takeover?: boolean }
+  | {
+      type: 'start';
+      settings: StreamSettings;
+      initialBandwidthKbps?: number;
+      sdpOffer: string;
+      sessionId?: string;
+      takeover?: boolean;
+    }
   | { type: 'resume'; sessionId: string }
   | { type: 'ice'; candidate: RTCIceCandidateInit }
   | { type: 'iceRestart'; sdpOffer: string; sessionId?: string }

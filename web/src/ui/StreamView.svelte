@@ -129,6 +129,7 @@
   let micMuted = $state(true);
   let micError = $state<string | null>(null);
   let sessionAttempt = $state(0);
+  let resolvedAutoRes = $state<StreamSettings['resolution'] | null>(null);
 
   let stats = $state<StreamStats>({
     fps: 0,
@@ -236,6 +237,7 @@
     streamState = 'connecting';
     statusMessage = null;
     micMuted = true;
+    resolvedAutoRes = null;
     consoleStats = null;
     closeConnectionTest();
     pinPrompt = null;
@@ -245,10 +247,14 @@
 
     const session = new StreamSession({
       consoleId: consoleRecord.id,
+      consoleType: consoleRecord.type,
       settings,
       videoEl: el,
       canvasEl: settings.codec === 'h265' ? cEl : null,
       callbacks: {
+        onAutoResolution: (res) => {
+          resolvedAutoRes = res;
+        },
         onStatus: (nextState: SessionStreamState, msg?: string) => {
           streamState = nextState;
           statusMessage = msg ?? null;
@@ -739,7 +745,13 @@
         <div>
           <h2 class="text-lg font-bold text-white">{consoleRecord.name}</h2>
           <p class="mt-1 text-xs text-slate-400">
-            {settings.resolution} · {settings.fps} FPS{settings.codec === 'h265'
+            {settings.resolution === 'auto'
+              ? consoleRecord.type === 'PS5'
+                ? 'Auto (adaptive)'
+                : resolvedAutoRes && resolvedAutoRes !== 'auto'
+                  ? `Auto (${resolvedAutoRes})`
+                  : 'Auto'
+              : settings.resolution} · {settings.fps} FPS{settings.codec === 'h265'
               ? settings.hdr
                 ? ' · HEVC HDR10'
                 : ' · HEVC'
@@ -995,7 +1007,14 @@
           {consoleRecord.name}
         </span>
         <span class="text-slate-500">|</span>
-        <span class="hidden font-mono sm:inline">{stats.resolution || settings.resolution}</span>
+        <span class="hidden font-mono sm:inline"
+          >{stats.resolution ||
+            (settings.resolution === 'auto'
+              ? resolvedAutoRes && resolvedAutoRes !== 'auto'
+                ? `Auto (${resolvedAutoRes})`
+                : 'Auto'
+              : settings.resolution)}</span
+        >
         {#if settings.codec === 'h265'}
           <span
             class="hidden rounded px-1.5 py-0.5 text-[10px] font-semibold sm:inline {settings.hdr

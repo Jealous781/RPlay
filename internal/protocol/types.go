@@ -108,7 +108,7 @@ type PSNLookupRequest struct {
 
 // StreamSettings configures resolution, frame rate, and bitrate for a session.
 type StreamSettings struct {
-	Resolution string `json:"resolution"` // "540p" | "720p" | "1080p"
+	Resolution string `json:"resolution"` // "auto" | "360p" | "540p" | "720p" | "1080p"
 	FPS        int    `json:"fps"`        // 30 | 60
 	Bitrate    int    `json:"bitrate"`    // kbps, 0 = auto
 	Codec      string `json:"codec"`      // "h264" (default) | "h265"

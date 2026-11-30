@@ -1,4 +1,5 @@
 import type {
+  ConsoleType,
   ControlClientMessage,
   ControlServerMessage,
   SessionStreamState,
@@ -9,15 +10,18 @@ import type {
 } from '../api/types';
 import { HevcVideoRenderer } from './hevc';
 import { MicCapturer } from './mic';
+import { measureAutoStartProbe } from './network_test';
 
 export interface StreamCallbacks {
   onStatus?: (state: SessionStreamState, message?: string) => void;
   onStats?: (stats: StreamStats) => void;
   onControl?: (msg: ControlServerMessage) => void;
+  onAutoResolution?: (resolution: StreamSettings['resolution']) => void;
 }
 
 export interface StreamSessionOptions {
   consoleId: string;
+  consoleType?: ConsoleType;
   settings: StreamSettings;
   videoEl: HTMLVideoElement;
   canvasEl?: HTMLCanvasElement | null;
@@ -55,7 +59,10 @@ const WAKING_NOTICE_DELAY_MS = 1_500;
 
 export class StreamSession {
   private readonly consoleId: string;
+  private readonly consoleType: ConsoleType;
   private readonly settings: StreamSettings;
+  private resolvedSettings: StreamSettings;
+  private initialBandwidthKbps = 0;
   private readonly videoEl: HTMLVideoElement;
   private readonly canvasEl: HTMLCanvasElement | null;
   private readonly callbacks: StreamCallbacks;
@@ -112,7 +119,9 @@ export class StreamSession {
 
   constructor(options: StreamSessionOptions) {
     this.consoleId = options.consoleId;
+    this.consoleType = options.consoleType ?? 'PS5';
     this.settings = options.settings;
+    this.resolvedSettings = options.settings;
     this.videoEl = options.videoEl;
     this.canvasEl = options.canvasEl ?? null;
     this.callbacks = options.callbacks ?? {};
@@ -131,7 +140,35 @@ export class StreamSession {
     this.startStatsLoop();
     await this.wakeConsole();
     if (this.stopped) return;
+    if (this.settings.resolution === 'auto') {
+      await this.prepareAutoSettings();
+      if (this.stopped) return;
+    }
     this.connectWebSocket();
+  }
+
+  private async prepareAutoSettings(): Promise<void> {
+    let probe: Awaited<ReturnType<typeof measureAutoStartProbe>> | null = null;
+    try {
+      probe = await measureAutoStartProbe();
+    } catch {
+      // Speed probe failures must never prevent starting the stream.
+    }
+    if (this.stopped) return;
+
+    if (this.consoleType === 'PS4') {
+      const picked = probe?.resolution ?? '720p';
+      this.resolvedSettings = { ...this.settings, resolution: picked };
+      this.initialBandwidthKbps = 0;
+      this.callbacks.onAutoResolution?.(picked);
+      return;
+    }
+
+    // PS5 uses live adaptive resize via Takion congestion feedback, seeded with
+    // the pre-stream bandwidth estimate.
+    this.resolvedSettings = { ...this.settings, resolution: 'auto' };
+    this.initialBandwidthKbps = probe?.initialBandwidthKbps ?? 0;
+    this.callbacks.onAutoResolution?.('auto');
   }
 
   /**
@@ -617,7 +654,8 @@ export class StreamSession {
       if (this.stopped || this.pc !== pc) return;
       this.sendSignaling({
         type: 'start',
-        settings: this.settings,
+        settings: this.resolvedSettings,
+        ...(this.initialBandwidthKbps > 0 ? { initialBandwidthKbps: this.initialBandwidthKbps } : {}),
         sdpOffer: offer.sdp ?? '',
         ...(this.sessionId ? { sessionId: this.sessionId } : {}),
         ...(this.takeover ? { takeover: true } : {}),

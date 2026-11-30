@@ -1,0 +1,315 @@
+diff --git a/lib/include/chiaki/congestioncontrol.h b/lib/include/chiaki/congestioncontrol.h
+index ffd22a3..e112ce4 100644
+--- a/lib/include/chiaki/congestioncontrol.h
++++ b/lib/include/chiaki/congestioncontrol.h
+@@ -19,8 +19,15 @@ typedef struct chiaki_congestion_control_t
+ 	ChiakiBoolPredCond stop_cond;
+ 	double packet_loss;
+ 	double packet_loss_max;
++	ChiakiMutex ext_mutex;
++	bool ext_mutex_init;
++	double external_loss;
++	double external_loss_max;
+ } ChiakiCongestionControl;
+ 
++CHIAKI_EXPORT void chiaki_congestion_control_init(ChiakiCongestionControl *control);
++CHIAKI_EXPORT void chiaki_congestion_control_fini(ChiakiCongestionControl *control);
++CHIAKI_EXPORT void chiaki_congestion_control_set_external_loss(ChiakiCongestionControl *control, double loss);
+ CHIAKI_EXPORT ChiakiErrorCode chiaki_congestion_control_start(ChiakiCongestionControl *control, ChiakiTakion *takion, ChiakiPacketStats *stats, double packet_loss_max);
+ 
+ /**
+diff --git a/lib/include/chiaki/launchspec.h b/lib/include/chiaki/launchspec.h
+index 770eb2a..ee8e835 100644
+--- a/lib/include/chiaki/launchspec.h
++++ b/lib/include/chiaki/launchspec.h
+@@ -5,6 +5,7 @@
+ 
+ #include "common.h"
+ 
++#include <stdbool.h>
+ #include <stdint.h>
+ #include <stdlib.h>
+ 
+@@ -23,6 +24,7 @@ typedef struct chiaki_launch_spec_t
+ 	unsigned int max_fps;
+ 	ChiakiCodec codec;
+ 	unsigned int bw_kbps_sent;
++	bool adaptive_resolutions;
+ } ChiakiLaunchSpec;
+ 
+ CHIAKI_EXPORT int chiaki_launchspec_format(char *buf, size_t buf_size, ChiakiLaunchSpec *launch_spec);
+diff --git a/lib/include/chiaki/session.h b/lib/include/chiaki/session.h
+index e90ecea..86e2544 100644
+--- a/lib/include/chiaki/session.h
++++ b/lib/include/chiaki/session.h
+@@ -89,6 +89,7 @@ typedef struct chiaki_connect_info_t
+ 	uint8_t psn_account_id[CHIAKI_PSN_ACCOUNT_ID_SIZE];
+ 	double packet_loss_max;
+ 	bool enable_idr_on_fec_failure;
++	bool adaptive_resolutions;
+ } ChiakiConnectInfo;
+ 
+ 
+@@ -227,6 +228,7 @@ typedef struct chiaki_session_t
+ 		bool enable_dualsense;
+ 		uint8_t psn_account_id[CHIAKI_PSN_ACCOUNT_ID_SIZE];
+ 		bool enable_idr_on_fec_failure;
++		bool adaptive_resolutions;
+ 	} connect_info;
+ 
+ 	ChiakiTarget target;
+@@ -299,6 +301,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_keyboard_set_text(ChiakiSession *se
+ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_keyboard_reject(ChiakiSession *session);
+ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_keyboard_accept(ChiakiSession *session);
+ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_go_home(ChiakiSession *session);
++CHIAKI_EXPORT void chiaki_session_set_external_loss(ChiakiSession *session, double loss);
+ 
+ static inline void chiaki_session_set_event_cb(ChiakiSession *session, ChiakiEventCallback cb, void *user)
+ {
+diff --git a/lib/src/congestioncontrol.c b/lib/src/congestioncontrol.c
+index 6409528..d535d0d 100644
+--- a/lib/src/congestioncontrol.c
++++ b/lib/src/congestioncontrol.c
+@@ -3,6 +3,40 @@
+ #include <chiaki/congestioncontrol.h>
+ 
+ #define CONGESTION_CONTROL_INTERVAL_MS 200
++#define EXTERNAL_LOSS_MAX_DEFAULT 0.25
++
++CHIAKI_EXPORT void chiaki_congestion_control_init(ChiakiCongestionControl *control)
++{
++	control->takion = NULL;
++	control->stats = NULL;
++	control->packet_loss = 0;
++	control->packet_loss_max = 0;
++	control->external_loss = 0;
++	control->external_loss_max = EXTERNAL_LOSS_MAX_DEFAULT;
++	control->ext_mutex_init = chiaki_mutex_init(&control->ext_mutex, false) == CHIAKI_ERR_SUCCESS;
++}
++
++CHIAKI_EXPORT void chiaki_congestion_control_fini(ChiakiCongestionControl *control)
++{
++	if(control->ext_mutex_init)
++	{
++		chiaki_mutex_fini(&control->ext_mutex);
++		control->ext_mutex_init = false;
++	}
++}
++
++CHIAKI_EXPORT void chiaki_congestion_control_set_external_loss(ChiakiCongestionControl *control, double loss)
++{
++	if(!control || !control->ext_mutex_init)
++		return;
++	if(loss < 0.0)
++		loss = 0.0;
++	if(loss > control->external_loss_max)
++		loss = control->external_loss_max;
++	chiaki_mutex_lock(&control->ext_mutex);
++	control->external_loss = loss;
++	chiaki_mutex_unlock(&control->ext_mutex);
++}
+ 
+ static void *congestion_control_thread_func(void *user)
+ {
+@@ -22,18 +56,40 @@ static void *congestion_control_thread_func(void *user)
+ 		uint64_t received;
+ 		uint64_t lost;
+ 		chiaki_packet_stats_get(control->stats, true, &received, &lost);
++
++		double ext_loss = 0.0;
++		if(control->ext_mutex_init)
++		{
++			chiaki_mutex_lock(&control->ext_mutex);
++			ext_loss = control->external_loss;
++			chiaki_mutex_unlock(&control->ext_mutex);
++		}
++
+ 		ChiakiTakionCongestionPacket packet = { 0 };
+ 		uint64_t total = received + lost;
+ 		control->packet_loss = total > 0 ? (double)lost / total : 0;
++		double reported_loss = control->packet_loss;
+ 		if(control->packet_loss > control->packet_loss_max)
+ 		{
+ 			CHIAKI_LOGD(control->takion->log, "Clamping reported packet loss: measured=%.1f%% reported_max=%.1f%%",
+ 				control->packet_loss * 100.0, control->packet_loss_max * 100.0);
+-			lost = total * control->packet_loss_max;
++			reported_loss = control->packet_loss_max;
++			lost = (uint64_t)(total * reported_loss);
++			received = total - lost;
++		}
++		if(ext_loss > reported_loss)
++		{
++			if(total == 0)
++				total = 100;
++			lost = (uint64_t)(total * ext_loss + 0.5);
++			if(lost == 0)
++				lost = 1;
++			if(lost > total)
++				lost = total;
+ 			received = total - lost;
+ 		}
+-		packet.received = (uint16_t)received;
+-		packet.lost = (uint16_t)lost;
++		packet.received = (uint16_t)(received > UINT16_MAX ? UINT16_MAX : received);
++		packet.lost = (uint16_t)(lost > UINT16_MAX ? UINT16_MAX : lost);
+ 		CHIAKI_LOGV(control->takion->log, "Sending Congestion Control Packet, received: %u, lost: %u",
+ 			(unsigned int)packet.received, (unsigned int)packet.lost);
+ 		chiaki_takion_send_congestion(control->takion, &packet);
+diff --git a/lib/src/launchspec.c b/lib/src/launchspec.c
+index abed382..4267c07 100644
+--- a/lib/src/launchspec.c
++++ b/lib/src/launchspec.c
+@@ -9,17 +9,7 @@
+ static const char launchspec_fmt[] =
+ 	"{"
+ 		"\"sessionId\":\"sessionId4321\","
+-		"\"streamResolutions\":["
+-			"{"
+-				"\"resolution\":"
+-				"{"
+-					"\"width\":%u," // 0
+-					"\"height\":%u" // 1
+-				"},"
+-				"\"maxFps\":%u," // 2
+-				"\"score\":10"
+-			"}"
+-		"],"
++		"\"streamResolutions\":[%s]," // 0
+ 		"\"network\":{"
+ 			"\"bwKbpsSent\":%u," // 3
+ 			"\"bwLoss\":0.001000,"
+@@ -64,6 +54,51 @@ static const char launchspec_fmt[] =
+ 		"\"handshakeKey\":\"%s\"" // 9
+ 	"}";
+ 
++typedef struct launch_spec_res_entry_t
++{
++	unsigned int width;
++	unsigned int height;
++	unsigned int score;
++} LaunchSpecResEntry;
++
++static int format_stream_resolutions(char *buf, size_t buf_size, const ChiakiLaunchSpec *launch_spec)
++{
++	static const LaunchSpecResEntry ladder[] = {
++		{ 1920, 1080, 10 },
++		{ 1280, 720,  9 },
++		{ 960,  540,  8 },
++		{ 640,  360,  7 },
++	};
++
++	if(chiaki_target_is_ps5(launch_spec->target) && launch_spec->adaptive_resolutions && launch_spec->width > 0 && launch_spec->height > 0)
++	{
++		size_t pos = 0;
++		size_t count = 0;
++		for(size_t i = 0; i < sizeof(ladder) / sizeof(ladder[0]); i++)
++		{
++			if(ladder[i].width > launch_spec->width || ladder[i].height > launch_spec->height)
++				continue;
++			int n = snprintf(buf + pos, buf_size - pos,
++				"%s{\"resolution\":{\"width\":%u,\"height\":%u},\"maxFps\":%u,\"score\":%u}",
++				count > 0 ? "," : "",
++				ladder[i].width, ladder[i].height, launch_spec->max_fps, ladder[i].score);
++			if(n < 0 || (size_t)n >= buf_size - pos)
++				return -1;
++			pos += (size_t)n;
++			count++;
++		}
++		if(count > 0)
++			return (int)pos;
++	}
++
++	int n = snprintf(buf, buf_size,
++		"{\"resolution\":{\"width\":%u,\"height\":%u},\"maxFps\":%u,\"score\":10}",
++		launch_spec->width, launch_spec->height, launch_spec->max_fps);
++	if(n < 0 || (size_t)n >= buf_size)
++		return -1;
++	return n;
++}
++
+ CHIAKI_EXPORT int chiaki_launchspec_format(char *buf, size_t buf_size, ChiakiLaunchSpec *launch_spec)
+ {
+ 	char handshake_key_b64[CHIAKI_HANDSHAKE_KEY_SIZE * 2];
+@@ -71,6 +106,10 @@ CHIAKI_EXPORT int chiaki_launchspec_format(char *buf, size_t buf_size, ChiakiLau
+ 	if(err != CHIAKI_ERR_SUCCESS)
+ 		return -1;
+ 
++	char resolutions_json[512];
++	if(format_stream_resolutions(resolutions_json, sizeof(resolutions_json), launch_spec) < 0)
++		return -1;
++
+ 	char *extras[3];
+ 	if(chiaki_target_is_ps5(launch_spec->target)) // TODO: probably also for ps4, but only 12
+ 	{
+@@ -86,7 +125,7 @@ CHIAKI_EXPORT int chiaki_launchspec_format(char *buf, size_t buf_size, ChiakiLau
+ 		extras[0] = extras[1] = extras[2] = "";
+ 
+ 	int written = snprintf(buf, buf_size, launchspec_fmt,
+-			launch_spec->width, launch_spec->height, launch_spec->max_fps,
++			resolutions_json,
+ 			launch_spec->bw_kbps_sent, launch_spec->mtu, launch_spec->rtt,
+ 			extras[0], extras[1], extras[2], handshake_key_b64);
+ 	if(written < 0 || written >= buf_size)
+diff --git a/lib/src/session.c b/lib/src/session.c
+index 41c6bbf..5fafa6e 100644
+--- a/lib/src/session.c
++++ b/lib/src/session.c
+@@ -264,6 +264,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_init(ChiakiSession *session, Chiaki
+ 	session->connect_info.enable_keyboard = connect_info->enable_keyboard;
+ 	session->connect_info.enable_dualsense = connect_info->enable_dualsense;
+ 	session->connect_info.enable_idr_on_fec_failure = connect_info->enable_idr_on_fec_failure;
++	session->connect_info.adaptive_resolutions = connect_info->adaptive_resolutions;
+ 
+ 	return CHIAKI_ERR_SUCCESS;
+ 
+@@ -336,6 +337,13 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_request_idr(ChiakiSession *session)
+ 	return stream_connection_send_idr_request(&session->stream_connection);
+ }
+ 
++CHIAKI_EXPORT void chiaki_session_set_external_loss(ChiakiSession *session, double loss)
++{
++	if(!session)
++		return;
++	chiaki_congestion_control_set_external_loss(&session->stream_connection.congestion_control, loss);
++}
++
+ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_set_controller_state(ChiakiSession *session, ChiakiControllerState *state)
+ {
+ 	ChiakiErrorCode err = chiaki_mutex_lock(&session->stream_connection.feedback_sender_mutex);
+diff --git a/lib/src/streamconnection.c b/lib/src/streamconnection.c
+index afa1a60..4fd8cab 100644
+--- a/lib/src/streamconnection.c
++++ b/lib/src/streamconnection.c
+@@ -98,6 +98,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_init(ChiakiStreamConnecti
+ 	if(err != CHIAKI_ERR_SUCCESS)
+ 		goto error_packet_stats;
+ 
++	chiaki_congestion_control_init(&stream_connection->congestion_control);
+ 	stream_connection->state = STATE_IDLE;
+ 	stream_connection->state_finished = false;
+ 	stream_connection->state_failed = false;
+@@ -127,6 +128,7 @@ CHIAKI_EXPORT void chiaki_stream_connection_fini(ChiakiStreamConnection *stream_
+ 	free(stream_connection->ecdh_secret);
+ 	if (stream_connection->congestion_control.thread.thread)
+ 		chiaki_congestion_control_stop(&stream_connection->congestion_control);
++	chiaki_congestion_control_fini(&stream_connection->congestion_control);
+ 
+ 	chiaki_packet_stats_fini(&stream_connection->packet_stats);
+ 
+@@ -990,7 +992,7 @@ static bool chiaki_pb_encode_zero_encrypted_key(pb_ostream_t *stream, const pb_f
+ 	return pb_encode_string(stream, data, sizeof(data));
+ }
+ 
+-#define LAUNCH_SPEC_JSON_BUF_SIZE 1024
++#define LAUNCH_SPEC_JSON_BUF_SIZE 2048
+ 
+ static ChiakiErrorCode stream_connection_send_big(ChiakiStreamConnection *stream_connection)
+ {
+@@ -1007,6 +1009,7 @@ static ChiakiErrorCode stream_connection_send_big(ChiakiStreamConnection *stream
+ 	launch_spec.max_fps = session->connect_info.video_profile.max_fps;
+ 	launch_spec.codec = session->connect_info.video_profile.codec;
+ 	launch_spec.bw_kbps_sent = session->connect_info.video_profile.bitrate;
++	launch_spec.adaptive_resolutions = session->connect_info.adaptive_resolutions;
+ 
+ 	union
+ 	{

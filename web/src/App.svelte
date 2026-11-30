@@ -40,7 +40,9 @@
         if (raw) {
           const parsed = JSON.parse(raw) as Partial<StreamSettings>;
           if (
-            (parsed.resolution === '540p' ||
+            (parsed.resolution === 'auto' ||
+              parsed.resolution === '360p' ||
+              parsed.resolution === '540p' ||
               parsed.resolution === '720p' ||
               parsed.resolution === '1080p') &&
             (parsed.fps === 30 || parsed.fps === 60) &&

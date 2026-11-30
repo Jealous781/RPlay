@@ -171,12 +171,13 @@ type session struct {
 
 	bytesSent atomic.Uint64
 
-	mu           sync.Mutex
-	lastState    protocol.ControllerState
-	lastRumble   time.Time
-	keyboardOpen bool
-	statsAt      time.Time
-	statsBytes   uint64
+	mu               sync.Mutex
+	lastState        protocol.ControllerState
+	lastRumble       time.Time
+	keyboardOpen     bool
+	statsAt          time.Time
+	statsBytes       uint64
+	clientCongestion float64
 }
 
 func (s *session) SetControllerState(state protocol.ControllerState) {
@@ -231,6 +232,12 @@ func (s *session) RequestKeyframe() {
 	case s.keyframeCh <- struct{}{}:
 	default:
 	}
+}
+
+func (s *session) SetClientCongestion(loss float64) {
+	s.mu.Lock()
+	s.clientCongestion = loss
+	s.mu.Unlock()
 }
 
 func (s *session) SetLoginPIN(pin string) error {

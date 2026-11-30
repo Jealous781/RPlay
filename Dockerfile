@@ -14,6 +14,7 @@ FROM golang:1.27-bookworm AS chiaki-builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
 	cmake \
 	ninja-build \
+	patch \
 	build-essential \
 	pkg-config \
 	protobuf-compiler \
@@ -29,9 +30,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /src
 
-COPY third_party/chiaki-ng ./third_party/chiaki-ng
+COPY third_party/chiaki-ng ./build/chiaki-src
+COPY patches ./patches
 
-RUN cmake -G Ninja -S third_party/chiaki-ng -B build/chiaki \
+RUN patch -p1 -d build/chiaki-src < patches/chiaki-ng-adaptive.patch && \
+	cmake -G Ninja -S build/chiaki-src -B build/chiaki \
 	-DCMAKE_BUILD_TYPE=Release \
 	-DCHIAKI_ENABLE_GUI=OFF \
 	-DCHIAKI_ENABLE_CLI=OFF \

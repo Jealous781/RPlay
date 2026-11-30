@@ -3,7 +3,7 @@
 package chiaki
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/../../third_party/chiaki-ng/lib/include -I${SRCDIR}/../../build/chiaki/lib/include
+#cgo CFLAGS: -I${SRCDIR}/../../build/chiaki-src/lib/include -I${SRCDIR}/../../third_party/chiaki-ng/lib/include -I${SRCDIR}/../../build/chiaki/lib/include
 #cgo LDFLAGS: -L${SRCDIR}/../../build/chiaki/stage-lib -Wl,--start-group -lchiaki -lcurl -ljerasure -lgf_complete -lprotobuf-nanopb -Wl,--end-group -lopus -ljson-c -lminiupnpc -levent -lssl -lcrypto -lz -lm -lpthread
 #include "bridge.h"
 #include <stdlib.h>
@@ -304,8 +304,12 @@ func (e *engine) StartSession(ctx context.Context, cfg remoteplay.SessionConfig,
 		return nil, errors.New("invalid hex 16-byte rpKey in console record")
 	}
 
+	isPS5 := cfg.Console.Type == protocol.ConsolePS5
+	resKey := strings.ToLower(strings.TrimSpace(cfg.Settings.Resolution))
+	adaptiveRes := isPS5 && resKey == "auto"
+
 	resPreset := C.CHIAKI_VIDEO_RESOLUTION_PRESET_1080p
-	switch strings.ToLower(strings.TrimSpace(cfg.Settings.Resolution)) {
+	switch resKey {
 	case "360p":
 		resPreset = C.CHIAKI_VIDEO_RESOLUTION_PRESET_360p
 	case "540p":
@@ -314,6 +318,13 @@ func (e *engine) StartSession(ctx context.Context, cfg remoteplay.SessionConfig,
 		resPreset = C.CHIAKI_VIDEO_RESOLUTION_PRESET_720p
 	case "1080p", "":
 		resPreset = C.CHIAKI_VIDEO_RESOLUTION_PRESET_1080p
+	case "auto":
+		if isPS5 {
+			// Start with the 1080p ceiling and advertise the full ladder so PS5 can resize on the fly.
+			resPreset = C.CHIAKI_VIDEO_RESOLUTION_PRESET_1080p
+		} else {
+			resPreset = C.CHIAKI_VIDEO_RESOLUTION_PRESET_720p
+		}
 	}
 
 	fpsPreset := C.CHIAKI_VIDEO_FPS_PRESET_60
@@ -359,7 +370,6 @@ func (e *engine) StartSession(ctx context.Context, cfg remoteplay.SessionConfig,
 	cMorning := C.CBytes(rpKeyBytes)
 	defer C.free(cMorning)
 
-	isPS5 := cfg.Console.Type == protocol.ConsolePS5
 	var cCfg C.RPlaySessionConfig
 	cCfg.ps5 = C.bool(isPS5)
 	cCfg.host = cHost
@@ -370,10 +380,20 @@ func (e *engine) StartSession(ctx context.Context, cfg remoteplay.SessionConfig,
 	cCfg.fps_preset = C.int(fpsPreset)
 	if cfg.Settings.Bitrate > 0 {
 		cCfg.bitrate = C.uint(cfg.Settings.Bitrate)
+	} else if adaptiveRes && cfg.InitialBandwidthKbps > 0 {
+		// Seed LaunchSpec bwKbpsSent with 85% of the pre-stream probe, clamped to [2000, 15000] kbps.
+		bw := (cfg.InitialBandwidthKbps * 85) / 100
+		if bw < 2000 {
+			bw = 2000
+		} else if bw > 15000 {
+			bw = 15000
+		}
+		cCfg.bitrate = C.uint(bw)
 	}
 	cCfg.codec = C.int(codec)
 	cCfg.enable_dualsense = C.bool(isPS5)
 	cCfg.enable_keyboard = C.bool(cfg.Settings.Keyboard)
+	cCfg.adaptive_resolutions = C.bool(adaptiveRes)
 
 	var cErr C.ChiakiErrorCode
 	cSess := C.rplay_session_start(C.uintptr_t(handle), &cCfg, &cErr)
@@ -681,6 +701,20 @@ func (s *session) RequestKeyframe() {
 		return
 	}
 	C.rplay_session_request_keyframe(s.cSession)
+}
+
+func (s *session) SetClientCongestion(loss float64) {
+	if loss < 0 {
+		loss = 0
+	} else if loss > 1 {
+		loss = 1
+	}
+	s.ctrlMu.RLock()
+	defer s.ctrlMu.RUnlock()
+	if s.stopped || s.cSession == nil {
+		return
+	}
+	C.rplay_session_set_client_congestion(s.cSession, C.double(loss))
 }
 
 func (s *session) SendSleep() error {

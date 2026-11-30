@@ -755,6 +755,7 @@ RPlaySession *rplay_session_start(uintptr_t handle, const RPlaySessionConfig *cf
 		info.video_profile.bitrate = cfg->bitrate;
 
 	info.video_profile_auto_downgrade = true;
+	info.adaptive_resolutions = cfg->adaptive_resolutions;
 	info.enable_keyboard = cfg->enable_keyboard;
 	info.enable_dualsense = cfg->enable_dualsense;
 	info.audio_video_disabled = CHIAKI_NONE_DISABLED;
@@ -878,6 +879,13 @@ ChiakiErrorCode rplay_session_request_keyframe(RPlaySession *s)
 	if (!s)
 		return CHIAKI_ERR_INVALID_DATA;
 	return chiaki_session_request_idr(&s->session);
+}
+
+void rplay_session_set_client_congestion(RPlaySession *s, double loss)
+{
+	if (!s)
+		return;
+	chiaki_session_set_external_loss(&s->session, loss);
 }
 
 ChiakiErrorCode rplay_session_goto_sleep(RPlaySession *s)

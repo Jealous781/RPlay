@@ -67,9 +67,10 @@ func (o Owner) Display() string {
 
 // StartRequest carries a browser's request to start streaming a console.
 type StartRequest struct {
-	Console  protocol.ConsoleRecord
-	Settings protocol.StreamSettings
-	SDPOffer string
+	Console              protocol.ConsoleRecord
+	Settings             protocol.StreamSettings
+	InitialBandwidthKbps int
+	SDPOffer             string
 	// ConnID identifies the signaling (WebSocket) connection making the request.
 	ConnID string
 	// SessionID is set by a client re-attaching to a session it already owns.
@@ -182,6 +183,7 @@ type consoleSession struct {
 	isHEVC     bool
 	h264       *H264Processor
 	h265       *H265Processor
+	congestion *clientCongestionEstimator
 	videoTrack *webrtc.TrackLocalStaticSample
 	audioTrack *webrtc.TrackLocalStaticSample
 
@@ -364,6 +366,8 @@ func (m *Manager) HandleStart(ctx context.Context, req StartRequest) error {
 	}
 	var lastVideoAt time.Time
 
+	adaptive := console.Type == protocol.ConsolePS5 && strings.EqualFold(strings.TrimSpace(settings.Resolution), "auto")
+
 	cs := &consoleSession{
 		id:             uuid.NewString(),
 		consoleID:      console.ID,
@@ -375,6 +379,7 @@ func (m *Manager) HandleStart(ctx context.Context, req StartRequest) error {
 		isHEVC:         isHEVC,
 		h264:           &H264Processor{},
 		h265:           &H265Processor{},
+		congestion:     newClientCongestionEstimator(adaptive),
 		videoTrack:     videoTrack,
 		audioTrack:     audioTrack,
 		videoStartedAt: time.Now(),
@@ -460,8 +465,9 @@ func (m *Manager) HandleStart(ctx context.Context, req StartRequest) error {
 	}
 
 	rpSession, err := m.rpEngine.StartSession(sessionCtx, remoteplay.SessionConfig{
-		Console:  console,
-		Settings: settings,
+		Console:              console,
+		Settings:             settings,
+		InitialBandwidthKbps: req.InitialBandwidthKbps,
 	}, cb)
 	close(startupDone)
 	if err != nil {
@@ -868,8 +874,13 @@ func (m *Manager) attachPeerConnection(
 		_ = oldPC.Close()
 	}
 
+	cs.congestion.ResetWindow()
+	if rp != nil {
+		rp.SetClientCongestion(0)
+	}
+
 	if videoSender != nil {
-		go readVideoRTCP(videoSender, rp)
+		go readVideoRTCP(videoSender, rp, cs.congestion)
 	}
 	go drainAudioRTCP(audioSender)
 
@@ -1329,8 +1340,10 @@ func (cs *consoleSession) sendVideoDataChannel(frame []byte, isKeyframe bool) {
 	// gap and waits for (and asks for) a keyframe instead of decoding garbage.
 	cs.videoFrameSeq++
 	frameID := cs.videoFrameSeq
-	if !isKeyframe && dc.BufferedAmount() > videoDCMaxBuffered {
+	buffered := dc.BufferedAmount()
+	if !isKeyframe && buffered > videoDCMaxBuffered {
 		cs.mu.Unlock()
+		cs.congestion.ObserveDCFrame(false, buffered)
 		return
 	}
 	timestampMs := uint32(time.Since(cs.videoStartedAt).Milliseconds())
@@ -1343,6 +1356,7 @@ func (cs *consoleSession) sendVideoDataChannel(frame []byte, isKeyframe bool) {
 			return
 		}
 	}
+	cs.congestion.ObserveDCFrame(true, buffered)
 }
 
 func (cs *consoleSession) sendControlJSON(msg any) {
@@ -1385,6 +1399,9 @@ func (cs *consoleSession) runStatsLoop() {
 		}
 
 		st := rp.Stats()
+		if loss, changed := cs.congestion.Step(st.BitrateMbps); changed {
+			rp.SetClientCongestion(loss)
+		}
 		cs.sendControlJSON(controlStatsMessage{
 			Type:            "stats",
 			BitrateKbps:     int(st.BitrateMbps*1000 + 0.5),
@@ -1540,7 +1557,7 @@ func (cs *consoleSession) stopAndClose(stopRP bool) {
 	}
 }
 
-func readVideoRTCP(sender *webrtc.RTPSender, rp remoteplay.Session) {
+func readVideoRTCP(sender *webrtc.RTPSender, rp remoteplay.Session, congestion *clientCongestionEstimator) {
 	for {
 		pkts, _, err := sender.ReadRTCP()
 		if err != nil {
@@ -1549,13 +1566,18 @@ func readVideoRTCP(sender *webrtc.RTPSender, rp remoteplay.Session) {
 			}
 			return
 		}
-		if rp == nil {
-			continue
-		}
 		for _, pkt := range pkts {
-			switch pkt.(type) {
+			switch p := pkt.(type) {
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-				rp.RequestKeyframe()
+				if rp != nil {
+					rp.RequestKeyframe()
+				}
+			case *rtcp.ReceiverReport:
+				for _, rep := range p.Reports {
+					congestion.ObserveRTCPLoss(rep.FractionLost)
+				}
+			case *rtcp.ReceiverEstimatedMaximumBitrate:
+				congestion.ObserveREMB(p.Bitrate)
 			}
 		}
 	}

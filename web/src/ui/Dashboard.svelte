@@ -272,7 +272,7 @@
     }
   }
 
-  const resolutions: Array<StreamSettings['resolution']> = ['540p', '720p', '1080p'];
+  const resolutions: Array<StreamSettings['resolution']> = ['auto', '540p', '720p', '1080p'];
   const fpsOptions: Array<StreamSettings['fps']> = [30, 60];
   const bitrateOptions = [
     { label: 'Auto', value: 0 },
@@ -479,12 +479,15 @@
             <button
               type="button"
               onclick={() => (streamSettings = { ...streamSettings, resolution: res })}
+              title={res === 'auto'
+                ? 'PS4: picks resolution via speed test · PS5: adjusts live to connection speed'
+                : undefined}
               class="rounded-lg px-2.5 py-1 text-xs font-semibold transition {streamSettings.resolution ===
               res
                 ? 'bg-cyan-500 text-slate-950 shadow-sm'
                 : 'bg-white/5 text-slate-300 hover:bg-white/10'}"
             >
-              {res}
+              {res === 'auto' ? 'Auto' : res}
             </button>
           {/each}
         </div>

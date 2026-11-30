@@ -55,6 +55,9 @@ type SessionCallbacks struct {
 type SessionConfig struct {
 	Console  protocol.ConsoleRecord
 	Settings protocol.StreamSettings
+	// InitialBandwidthKbps is an optional pre-stream throughput estimate (kbps)
+	// used when Settings.Resolution is "auto".
+	InitialBandwidthKbps int
 }
 
 // Session represents an active Remote Play connection to a PS4 or PS5.
@@ -63,6 +66,9 @@ type Session interface {
 	SetMicMuted(muted bool) error
 	SendMicPCM(monoPCM []byte) error
 	RequestKeyframe()
+	// SetClientCongestion relays downstream (server -> browser) packet loss
+	// (0..1) so adaptive consoles (PS5) can scale bitrate/resolution on the fly.
+	SetClientCongestion(loss float64)
 	SendSleep() error
 	// SetLoginPIN answers an OnLoginPINRequest with the profile's passcode digits.
 	SetLoginPIN(pin string) error

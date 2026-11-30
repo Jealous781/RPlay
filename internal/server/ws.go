@@ -23,12 +23,13 @@ const (
 )
 
 type wsClientMessage struct {
-	Type      string                       `json:"type"`
-	Settings  protocol.StreamSettings      `json:"settings,omitempty"`
-	SDPOffer  string                       `json:"sdpOffer,omitempty"`
-	SessionID string                       `json:"sessionId,omitempty"`
-	Takeover  bool                         `json:"takeover,omitempty"`
-	Candidate *pionwebrtc.ICECandidateInit `json:"candidate,omitempty"`
+	Type                 string                       `json:"type"`
+	Settings             protocol.StreamSettings      `json:"settings,omitempty"`
+	InitialBandwidthKbps int                          `json:"initialBandwidthKbps,omitempty"`
+	SDPOffer             string                       `json:"sdpOffer,omitempty"`
+	SessionID            string                       `json:"sessionId,omitempty"`
+	Takeover             bool                         `json:"takeover,omitempty"`
+	Candidate            *pionwebrtc.ICECandidateInit `json:"candidate,omitempty"`
 }
 
 // signalingError maps a session manager error to the status event sent to the
@@ -156,14 +157,15 @@ func (s *server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			err := s.opts.WebRTC.HandleStart(ctx, webrtc.StartRequest{
-				Console:   rec,
-				Settings:  msg.Settings,
-				SDPOffer:  msg.SDPOffer,
-				ConnID:    connID,
-				SessionID: msg.SessionID,
-				Takeover:  msg.Takeover,
-				Owner:     owner,
-				Send:      sendFn,
+				Console:              rec,
+				Settings:             msg.Settings,
+				InitialBandwidthKbps: msg.InitialBandwidthKbps,
+				SDPOffer:             msg.SDPOffer,
+				ConnID:               connID,
+				SessionID:            msg.SessionID,
+				Takeover:             msg.Takeover,
+				Owner:                owner,
+				Send:                 sendFn,
 			})
 			if err != nil {
 				sendFn(signalingError(err))

@@ -7,6 +7,8 @@ SOURCE_URL ?=
 GO_LDFLAGS := -X main.version=$(VERSION) -X main.sourceURL=$(SOURCE_URL)
 
 CHIAKI_SRC := third_party/chiaki-ng
+CHIAKI_PATCH := patches/chiaki-ng-adaptive.patch
+CHIAKI_STAGE_SRC := build/chiaki-src
 CHIAKI_BUILD := build/chiaki
 CHIAKI_STAGE := $(CHIAKI_BUILD)/stage-lib
 
@@ -27,8 +29,12 @@ all: build
 
 chiaki: $(CHIAKI_STAGE)/libchiaki.a
 
-$(CHIAKI_STAGE)/libchiaki.a:
-	cmake -S $(CHIAKI_SRC) -B $(CHIAKI_BUILD) $(CHIAKI_CMAKE_FLAGS)
+$(CHIAKI_STAGE)/libchiaki.a: $(CHIAKI_PATCH)
+	rm -rf $(CHIAKI_STAGE_SRC)
+	mkdir -p $(dir $(CHIAKI_STAGE_SRC))
+	cp -a $(CHIAKI_SRC) $(CHIAKI_STAGE_SRC)
+	git -C $(CHIAKI_STAGE_SRC) apply "$(CURDIR)/$(CHIAKI_PATCH)"
+	cmake -S $(CHIAKI_STAGE_SRC) -B $(CHIAKI_BUILD) $(CHIAKI_CMAKE_FLAGS)
 	cmake --build $(CHIAKI_BUILD) --parallel
 	mkdir -p $(CHIAKI_STAGE)
 	find $(CHIAKI_BUILD) -path $(CHIAKI_STAGE) -prune -o -name '*.a' -type f -exec cp -f {} $(CHIAKI_STAGE)/ \;

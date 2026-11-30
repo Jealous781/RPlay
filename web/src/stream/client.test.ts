@@ -428,4 +428,90 @@ describe('StreamSession signaling', () => {
     expect(ws.types()).toContain('stop');
     expect(h.statuses[h.statuses.length - 1]).toEqual({ state: 'ended', message: undefined });
   });
+
+  it('probes speedtest for auto resolution: picks concrete tier on PS4 and keeps adaptive on PS5', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL) => {
+        const url = String(input);
+        if (url.includes('/api/speedtest')) {
+          if (url.includes('bytes=0')) {
+            return Promise.resolve(new Response(new ArrayBuffer(0), { status: 200 }));
+          }
+          // 1 MB in >=1ms -> high Mbps (>=16 Mbps) -> 1080p
+          return Promise.resolve(new Response(new Uint8Array(1024 * 1024), { status: 200 }));
+        }
+        return awakeResponse();
+      }),
+    );
+
+    const videoEl = document.createElement('video');
+    videoEl.play = () => Promise.resolve();
+    const autoSettings: StreamSettings = { ...settings, resolution: 'auto' };
+
+    const ps4Resolved: Array<StreamSettings['resolution']> = [];
+    const ps4Session = new StreamSession({
+      consoleId: 'ps4-1',
+      consoleType: 'PS4',
+      settings: autoSettings,
+      videoEl,
+      callbacks: { onAutoResolution: (r) => ps4Resolved.push(r) },
+    });
+    await ps4Session.start();
+    lastSocket().open();
+    await settle();
+    const ps4Start = lastSocket().sent[0];
+    expect(ps4Start).toMatchObject({ type: 'start', settings: { ...autoSettings, resolution: '1080p' } });
+    expect(ps4Start).not.toHaveProperty('initialBandwidthKbps');
+    expect(ps4Resolved).toEqual(['1080p']);
+    ps4Session.stop();
+
+    const ps5Resolved: Array<StreamSettings['resolution']> = [];
+    const ps5Session = new StreamSession({
+      consoleId: 'ps5-1',
+      consoleType: 'PS5',
+      settings: autoSettings,
+      videoEl,
+      callbacks: { onAutoResolution: (r) => ps5Resolved.push(r) },
+    });
+    await ps5Session.start();
+    lastSocket().open();
+    await settle();
+    const ps5Start = lastSocket().sent[0];
+    expect(ps5Start).toMatchObject({ type: 'start', settings: { ...autoSettings, resolution: 'auto' } });
+    if (ps5Start.type === 'start') {
+      expect(ps5Start.initialBandwidthKbps).toBeGreaterThan(0);
+    }
+    expect(ps5Resolved).toEqual(['auto']);
+    ps5Session.stop();
+  });
+
+  it('falls back to 720p on PS4 auto if speedtest fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL) => {
+        if (String(input).includes('/api/speedtest')) {
+          return Promise.reject(new Error('speedtest unavailable'));
+        }
+        return awakeResponse();
+      }),
+    );
+
+    const videoEl = document.createElement('video');
+    videoEl.play = () => Promise.resolve();
+    const ps4Session = new StreamSession({
+      consoleId: 'ps4-2',
+      consoleType: 'PS4',
+      settings: { ...settings, resolution: 'auto' },
+      videoEl,
+    });
+    await ps4Session.start();
+    lastSocket().open();
+    await settle();
+    expect(lastSocket().sent[0]).toMatchObject({
+      type: 'start',
+      settings: { ...settings, resolution: '720p' },
+    });
+    ps4Session.stop();
+  });
 });
