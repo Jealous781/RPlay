@@ -366,6 +366,13 @@
         </div>
       </div>
 
+      {#if health?.publicLogin}
+        <form action="/logout" method="post">
+          <button type="submit" class="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-slate-300">
+            退出登录
+          </button>
+        </form>
+      {/if}
       <!-- Tailscale Identity & Status Badge -->
       <div class="flex flex-wrap items-center gap-2">
         {#if health?.tailscale}

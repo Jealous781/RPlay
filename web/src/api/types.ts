@@ -83,6 +83,7 @@ export interface TailscaleStatus {
 export interface HealthResponse {
   directUdp?: boolean;
   stunServers?: string[];
+  publicLogin?: boolean;
   ok: boolean;
   version: string;
   // Fingerprint of the web app the server currently serves. If it differs from

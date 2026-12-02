@@ -193,7 +193,10 @@ func (s *server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if !explicitStop {
+	loginSession, _ := ctx.Value(publicSessionKey{}).(context.Context)
+	if loginSession != nil && loginSession.Err() != nil {
+		s.opts.WebRTC.HandleStop(consoleID, connID)
+	} else if !explicitStop {
 		s.opts.WebRTC.HandleDisconnect(consoleID, connID)
 	}
 }

@@ -46,6 +46,7 @@ func main() {
 		tcpPort         int
 		stunServers     string
 		directUDP       bool
+		publicOrigin    string
 		tailscaleIP     string
 		allowedUsers    string
 		allowAnonymous  bool
@@ -70,6 +71,7 @@ func main() {
 	flag.IntVar(&tcpPort, "tcp-port", envInt("RPLAY_TCP_PORT", 41643), "WebRTC ICE TCP mux port")
 	flag.StringVar(&stunServers, "stun-servers", envString("RPLAY_STUN_SERVERS", ""), "Comma-separated stun:host[:port] URLs for direct UDP mode")
 	flag.BoolVar(&directUDP, "direct-udp", envBool("RPLAY_DIRECT_UDP", false), "Require UDP WebRTC without relay or Tailscale media")
+	flag.StringVar(&publicOrigin, "public-origin", envString("RPLAY_PUBLIC_ORIGIN", ""), "HTTPS origin for single-password browser login")
 	flag.StringVar(&tailscaleIP, "tailscale-ip", envString("RPLAY_TAILSCALE_IP", ""), "Explicit Tailscale 100.x IP to advertise in WebRTC ICE candidates")
 	flag.StringVar(&allowedUsers, "allowed-users", envString("RPLAY_ALLOWED_USERS", ""), "Comma-separated list of allowed Tailscale user logins")
 	flag.BoolVar(&allowAnonymous, "allow-anonymous", envBool("RPLAY_ALLOW_ANONYMOUS", false), "Serve requests that carry no Tailscale identity (local development or LAN-only use)")
@@ -108,6 +110,26 @@ func main() {
 		if err := server.ValidateOrigin(origin); err != nil {
 			log.Fatalf("--allowed-origins: %v", err)
 		}
+	}
+
+	var publicLogin *server.PublicLogin
+	publicOrigin = strings.TrimSuffix(strings.TrimSpace(publicOrigin), "/")
+	passwordFile := envString("RPLAY_PASSWORD_FILE", "")
+	if publicOrigin != "" || passwordFile != "" {
+		if publicOrigin == "" || passwordFile == "" || !directUDP || allowAnonymous {
+			log.Fatal("public login requires --public-origin, RPLAY_PASSWORD_FILE, --direct-udp and anonymous access disabled")
+		}
+		password, err := os.ReadFile(passwordFile)
+		if err != nil {
+			log.Fatalf("read RPLAY_PASSWORD_FILE: %v", err)
+		}
+		publicLogin, err = server.NewPublicLogin(publicOrigin, strings.TrimRight(string(password), "\r\n"))
+		if err != nil {
+			log.Fatalf("configure public login: %v", err)
+		}
+		origin, _ := url.Parse(publicOrigin)
+		allowedHosts += "," + origin.Hostname()
+		extraOrigins = append(extraOrigins, publicOrigin)
 	}
 
 	store, err := config.NewStore(dataDir)
@@ -205,8 +227,10 @@ func main() {
 	// listener stays usable for local development. Every other setup has to opt
 	// in to anonymous access explicitly.
 	localLoopbackOnly := !tsnetMode && !tsStatus.Detected && isLoopbackListenAddr(listenAddr)
-	tsCfg.AllowAnonymous = allowAnonymous || localLoopbackOnly
+	tsCfg.AllowAnonymous = publicLogin == nil && (allowAnonymous || localLoopbackOnly)
 	switch {
+	case publicLogin != nil:
+		log.Printf("access: browser login required for %s", publicOrigin)
 	case len(tsCfg.AllowedUsers) > 0:
 		log.Printf("access: limited to %d allowed Tailscale user(s)", len(tsCfg.AllowedUsers))
 	case !tsCfg.AllowAnonymous:
@@ -259,6 +283,7 @@ func main() {
 		AllowedOrigins:  extraOrigins,
 		DirectUDP:       directUDP,
 		STUNServers:     stunURLs,
+		PublicLogin:     publicLogin,
 	})
 
 	srv := &http.Server{

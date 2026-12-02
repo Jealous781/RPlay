@@ -147,6 +147,7 @@ type TailscaleStatus struct {
 type HealthResponse struct {
 	DirectUDP   bool     `json:"directUdp,omitempty"`
 	STUNServers []string `json:"stunServers,omitempty"`
+	PublicLogin bool     `json:"publicLogin,omitempty"`
 	OK          bool     `json:"ok"`
 	Version     string   `json:"version"`
 	// Build identifies the web app bundle this server serves. A browser that

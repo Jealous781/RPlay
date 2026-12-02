@@ -231,6 +231,15 @@ STUN-derived candidate. The host UDP mux port does not pin the STUN mapping.
 Browser HTTP speed tests and the automatic pre-stream download probe are
 disabled in this mode. Keep the PS5 Remote Play connection local to the RPlay host.
 
+For a public browser endpoint, also set `RPLAY_PUBLIC_ORIGIN=https://play.example.com`
+and `RPLAY_PASSWORD_FILE=/run/secrets/rplay-password`. Put a randomly generated
+single-line password of 16–256 bytes in that file and mount it read-only for RPlay.
+The HTTPS proxy must preserve the public Host and forward WebSocket upgrades.
+Keep the HTTP listener private or secure the proxy-to-origin path with a
+restricted and encrypted tunnel. Public login is available only in direct UDP
+mode with anonymous access disabled. This mode is independent of Tailscale Serve
+and embedded tsnet.
+
 ## Controller Support Matrix
 
 | Controller Family | Transport Tier | Supported Capabilities |

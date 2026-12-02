@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rplay-shell-v1';
+const CACHE_NAME = 'rplay-shell-v2';
 // Bundles are content-hashed, so every release adds new files. Keep only the
 // most recently cached ones instead of growing the cache forever.
 const MAX_CACHED_ASSETS = 24;
@@ -52,7 +52,8 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   // Never cache API calls or intercept WebSocket upgrades.
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws/')) {
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws/') ||
+      url.pathname === '/login' || url.pathname === '/logout') {
     return;
   }
 
@@ -61,7 +62,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.ok) {
+          if (response.ok && !response.redirected && !response.headers.get('Cache-Control')?.includes('no-store')) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
           }

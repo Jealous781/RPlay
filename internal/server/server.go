@@ -47,6 +47,7 @@ type Options struct {
 	AllowedOrigins []string
 	DirectUDP      bool
 	STUNServers    []string
+	PublicLogin    *PublicLogin
 }
 
 type server struct {
@@ -140,7 +141,12 @@ func NewHandler(opts Options) http.Handler {
 		writeError(w, http.StatusForbidden, "cross-origin request rejected")
 	}))
 
-	var handler http.Handler = tailscale.AuthMiddleware(opts.TailscaleCfg, mux)
+	var handler http.Handler = mux
+	if opts.PublicLogin != nil {
+		handler = opts.PublicLogin.protect(handler)
+	} else {
+		handler = tailscale.AuthMiddleware(opts.TailscaleCfg, handler)
+	}
 	handler = crossOrigin.Handler(handler)
 	handler = s.guardHost(handler)
 	return securityHeaders(handler)
@@ -175,6 +181,7 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Tailscale:   ts,
 		DirectUDP:   s.opts.DirectUDP,
 		STUNServers: s.opts.STUNServers,
+		PublicLogin: s.opts.PublicLogin != nil,
 	})
 }
 

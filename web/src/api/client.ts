@@ -54,6 +54,9 @@ export class ApiClient {
     });
 
     if (!res.ok) {
+      if (res.status === 401 && !this.baseUrl) {
+        window.location.replace('/login');
+      }
       const text = await res.text().catch(() => '');
       const fallback = `${res.status} ${res.statusText}`.trim() || `HTTP ${res.status}`;
       throw new Error(extractErrorMessage(text, fallback));
