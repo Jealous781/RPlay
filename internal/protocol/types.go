@@ -145,8 +145,10 @@ type TailscaleStatus struct {
 
 // HealthResponse is returned by GET /api/health.
 type HealthResponse struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version"`
+	DirectUDP   bool     `json:"directUdp,omitempty"`
+	STUNServers []string `json:"stunServers,omitempty"`
+	OK          bool     `json:"ok"`
+	Version     string   `json:"version"`
 	// Build identifies the web app bundle this server serves. A browser that
 	// loaded a different one is running stale code and should reload.
 	Build  string `json:"build,omitempty"`

@@ -156,6 +156,7 @@ type controlLEDMessage struct {
 type Manager struct {
 	api        *webrtc.API
 	iceServers []webrtc.ICEServer
+	directUDP  bool
 	udpConn    net.PacketConn
 	tcpLn      net.Listener
 	rpEngine   remoteplay.Engine
@@ -673,7 +674,7 @@ func (m *Manager) HandleICERestart(
 		return nil
 	}
 
-	answerSDP, err := negotiateOffer(pc, sdpOffer)
+	answerSDP, err := m.negotiateOffer(pc, sdpOffer)
 	if err != nil {
 		return err
 	}
@@ -733,6 +734,9 @@ func (m *Manager) Sessions() []protocol.SessionInfo {
 
 // HandleICECandidate adds a trickled ICE candidate from the browser to the active PeerConnection.
 func (m *Manager) HandleICECandidate(consoleID string, connID string, candidate webrtc.ICECandidateInit) error {
+	if m.directUDP && candidate.Candidate != "" && !directCandidate(candidate.Candidate) {
+		return nil
+	}
 	cs := m.getSession(consoleID)
 	if cs == nil {
 		return nil
@@ -859,6 +863,9 @@ func (m *Manager) attachPeerConnection(
 	cs.send = send
 	cs.pendingICE = nil
 	cs.cancelGraceLocked()
+	if m.directUDP {
+		cs.startGraceLocked(m)
+	}
 	cs.zeroControllerLocked()
 	sessionID := cs.id
 	rp := cs.rpSession
@@ -893,6 +900,9 @@ func (m *Manager) attachPeerConnection(
 			return
 		}
 		cand := c.ToJSON()
+		if m.directUDP && !directCandidate(cand.Candidate) {
+			return
+		}
 		iceMu.Lock()
 		if !answerSent {
 			bufferedLocalICE = append(bufferedLocalICE, cand)
@@ -906,9 +916,27 @@ func (m *Manager) attachPeerConnection(
 		})
 	})
 
+	iceTransport := pc.SCTP().Transport().ICETransport()
+	if m.directUDP {
+		iceTransport.OnSelectedCandidatePairChange(func(pair *webrtc.ICECandidatePair) {
+			if !directPair(pair) {
+				go m.rejectDirectPair(cs, pc, gen)
+			}
+		})
+	}
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		if m.directUDP && pc.ConnectionState() != state {
+			return
+		}
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
+			if m.directUDP {
+				pair, err := iceTransport.GetSelectedCandidatePair()
+				if err != nil || !directPair(pair) {
+					m.rejectDirectPair(cs, pc, gen)
+					return
+				}
+			}
 			cs.mu.Lock()
 			if cs.stopped || cs.pcGen != gen {
 				cs.mu.Unlock()
@@ -949,7 +977,7 @@ func (m *Manager) attachPeerConnection(
 		cs.attachDataChannel(dc, gen)
 	})
 
-	answerSDP, err := negotiateOffer(pc, sdpOffer)
+	answerSDP, err := m.negotiateOffer(pc, sdpOffer)
 	if err != nil {
 		_ = pc.Close()
 		cs.mu.Lock()
@@ -986,7 +1014,14 @@ func (m *Manager) attachPeerConnection(
 	return nil
 }
 
-func negotiateOffer(pc *webrtc.PeerConnection, sdpOffer string) (string, error) {
+func (m *Manager) negotiateOffer(pc *webrtc.PeerConnection, sdpOffer string) (string, error) {
+	if m.directUDP {
+		filtered, err := directOffer(sdpOffer)
+		if err != nil {
+			return "", fmt.Errorf("parse direct UDP offer: %w", err)
+		}
+		sdpOffer = filtered
+	}
 	offer := webrtc.SessionDescription{
 		Type: webrtc.SDPTypeOffer,
 		SDP:  sdpOffer,
@@ -1272,10 +1307,14 @@ func (m *Manager) expireGrace(consoleID string, cs *consoleSession, gen uint64) 
 
 	cs.stopAndClose(true)
 	if send != nil {
+		message := "disconnect grace period expired"
+		if m.directUDP {
+			message = directConnectionFailed
+		}
 		send(SignalingEvent{
 			Type:    "status",
 			State:   "ended",
-			Message: "disconnect grace period expired",
+			Message: message,
 		})
 	}
 }

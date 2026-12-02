@@ -24,6 +24,7 @@ type ManagerConfig struct {
 	UDPConn     net.PacketConn
 	TCPListener net.Listener
 	STUNServers []string
+	DirectUDP   bool
 	// GracePeriod is how long a session survives without a working connection
 	// before it is ended. Zero selects the 20-second default.
 	GracePeriod time.Duration
@@ -33,6 +34,13 @@ type ManagerConfig struct {
 }
 
 func newWebRTCAPI(cfg ManagerConfig) (*webrtc.API, []webrtc.ICEServer, net.PacketConn, net.Listener, error) {
+	iceServers, err := stunICEServers(cfg.STUNServers)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	if cfg.DirectUDP && (len(iceServers) == 0 || cfg.TailscaleIP != "" || cfg.UDPConn != nil || cfg.TCPListener != nil) {
+		return nil, nil, nil, nil, fmt.Errorf("direct UDP requires STUN servers and cannot use Tailscale media listeners")
+	}
 	if cfg.UDPPort <= 0 {
 		cfg.UDPPort = defaultUDPPort
 	}
@@ -110,7 +118,7 @@ func newWebRTCAPI(cfg ManagerConfig) (*webrtc.API, []webrtc.ICEServer, net.Packe
 	}
 
 	tcpLn := cfg.TCPListener
-	if tcpLn == nil {
+	if !cfg.DirectUDP && tcpLn == nil {
 		ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4zero, Port: cfg.TCPPort})
 		if err != nil {
 			if ownedUDP {
@@ -123,11 +131,12 @@ func newWebRTCAPI(cfg ManagerConfig) (*webrtc.API, []webrtc.ICEServer, net.Packe
 
 	se := webrtc.SettingEngine{}
 	se.SetICEUDPMux(webrtc.NewICEUDPMux(nil, udpConn))
-	se.SetICETCPMux(webrtc.NewICETCPMux(nil, tcpLn, 8))
-	se.SetNetworkTypes([]webrtc.NetworkType{
-		webrtc.NetworkTypeUDP4,
-		webrtc.NetworkTypeTCP4,
-	})
+	networkTypes := []webrtc.NetworkType{webrtc.NetworkTypeUDP4}
+	if tcpLn != nil {
+		se.SetICETCPMux(webrtc.NewICETCPMux(nil, tcpLn, 8))
+		networkTypes = append(networkTypes, webrtc.NetworkTypeTCP4)
+	}
+	se.SetNetworkTypes(networkTypes)
 	if cfg.TailscaleIP != "" {
 		se.SetNAT1To1IPs([]string{cfg.TailscaleIP}, webrtc.ICECandidateTypeHost)
 	}
@@ -140,13 +149,6 @@ func newWebRTCAPI(cfg ManagerConfig) (*webrtc.API, []webrtc.ICEServer, net.Packe
 		webrtc.WithSettingEngine(se),
 		webrtc.WithInterceptorRegistry(i),
 	)
-
-	var iceServers []webrtc.ICEServer
-	for _, stunURL := range cfg.STUNServers {
-		if stunURL != "" {
-			iceServers = append(iceServers, webrtc.ICEServer{URLs: []string{stunURL}})
-		}
-	}
 
 	return api, iceServers, udpConn, tcpLn, nil
 }
@@ -164,6 +166,7 @@ func NewManager(cfg ManagerConfig, rpEngine remoteplay.Engine) (*Manager, error)
 	return &Manager{
 		api:         api,
 		iceServers:  iceServers,
+		directUDP:   cfg.DirectUDP,
 		udpConn:     udpConn,
 		tcpLn:       tcpLn,
 		rpEngine:    rpEngine,

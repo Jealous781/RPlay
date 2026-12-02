@@ -45,6 +45,8 @@ type Options struct {
 	// state-changing requests and WebSocket upgrades, for reverse proxies that
 	// rewrite the Host header.
 	AllowedOrigins []string
+	DirectUDP      bool
+	STUNServers    []string
 }
 
 type server struct {
@@ -164,13 +166,15 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, protocol.HealthResponse{
-		OK:        true,
-		Version:   s.opts.Version,
-		Build:     s.buildID,
-		Engine:    engineName,
-		License:   "AGPL-3.0-only WITH openssl-exception",
-		SourceURL: s.opts.SourceURL,
-		Tailscale: ts,
+		OK:          true,
+		Version:     s.opts.Version,
+		Build:       s.buildID,
+		Engine:      engineName,
+		License:     "AGPL-3.0-only WITH openssl-exception",
+		SourceURL:   s.opts.SourceURL,
+		Tailscale:   ts,
+		DirectUDP:   s.opts.DirectUDP,
+		STUNServers: s.opts.STUNServers,
 	})
 }
 
@@ -180,6 +184,10 @@ const speedtestMaxBytes = 32 << 20
 // handleSpeedtest streams a capped amount of zeroes so the dashboard can
 // measure the server → device link while no stream is running.
 func (s *server) handleSpeedtest(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DirectUDP {
+		http.NotFound(w, r)
+		return
+	}
 	n, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("bytes")), 10, 64)
 	if err != nil || n < 0 {
 		n = 0

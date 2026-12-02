@@ -11,6 +11,7 @@ import type {
 import { HevcVideoRenderer } from './hevc';
 import { MicCapturer } from './mic';
 import { measureAutoStartProbe } from './network_test';
+import { DIRECT_CONNECTION_FAILED, filterDirectSDP, isDirectCandidate, selectedDirectPath } from './direct';
 
 export interface StreamCallbacks {
   onStatus?: (state: SessionStreamState, message?: string) => void;
@@ -27,6 +28,7 @@ export interface StreamSessionOptions {
   canvasEl?: HTMLCanvasElement | null;
   callbacks?: StreamCallbacks;
   iceServers?: RTCIceServer[];
+  directUDP?: boolean;
 }
 
 interface WakeLockSentinelLike {
@@ -67,6 +69,7 @@ export class StreamSession {
   private readonly canvasEl: HTMLCanvasElement | null;
   private readonly callbacks: StreamCallbacks;
   private readonly iceServers: RTCIceServer[];
+  private readonly directUDP: boolean;
 
   private pc: RTCPeerConnection | null = null;
   private ws: WebSocket | null = null;
@@ -84,6 +87,8 @@ export class StreamSession {
 
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private directTimer: ReturnType<typeof setTimeout> | null = null;
+  private directVerified = false;
   private wakeAbort: AbortController | null = null;
 
   private stopped = false;
@@ -126,6 +131,13 @@ export class StreamSession {
     this.canvasEl = options.canvasEl ?? null;
     this.callbacks = options.callbacks ?? {};
     this.iceServers = options.iceServers ?? [];
+    this.directUDP = options.directUDP ?? false;
+    if (this.directUDP) {
+      const urls = this.iceServers.flatMap((server) => server.urls);
+      if (urls.length === 0 || urls.some((url) => !url.startsWith('stun:'))) {
+        throw new Error('UDP 直连需要至少一个 STUN 地址，并且禁止 TURN。');
+      }
+    }
   }
 
   async start(): Promise<void> {
@@ -150,7 +162,7 @@ export class StreamSession {
   private async prepareAutoSettings(): Promise<void> {
     let probe: Awaited<ReturnType<typeof measureAutoStartProbe>> | null = null;
     try {
-      probe = await measureAutoStartProbe();
+      if (!this.directUDP) probe = await measureAutoStartProbe();
     } catch {
       // Speed probe failures must never prevent starting the stream.
     }
@@ -193,7 +205,7 @@ export class StreamSession {
         method: 'POST',
         signal: controller.signal,
       });
-      if (res.status === 504 || res.status === 403) {
+      if (res.status === 504 || res.status === 403 || res.status === 401) {
         let message = res.status === 504 ? 'The console did not wake up' : 'Access denied';
         try {
           const body = (await res.json()) as { error?: unknown };
@@ -363,6 +375,7 @@ export class StreamSession {
 
   private teardown(notifyServer: boolean): void {
     this.stopped = true;
+    this.clearDirectTimeout();
 
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
 
@@ -549,6 +562,7 @@ export class StreamSession {
 
     pc.onicecandidate = (ev: RTCPeerConnectionIceEvent) => {
       if (!ev.candidate) return;
+      if (this.directUDP && !isDirectCandidate(ev.candidate.candidate)) return;
       this.sendSignaling({
         type: 'ice',
         candidate: ev.candidate.toJSON(),
@@ -560,6 +574,10 @@ export class StreamSession {
       const state = pc.iceConnectionState;
 
       if (state === 'connected' || state === 'completed') {
+        if (this.directUDP) {
+          void this.pollStats();
+          return;
+        }
         this.peerRebuilds = 0;
         this.reconnectAttempts = 0;
         if (this.graceStartedAt !== null) {
@@ -568,6 +586,7 @@ export class StreamSession {
           this.callbacks.onStatus?.('streaming');
         }
       } else if (state === 'disconnected' || state === 'failed') {
+        this.requireDirectPath();
         this.markGraceAndRecover();
       }
     };
@@ -575,6 +594,7 @@ export class StreamSession {
     pc.onconnectionstatechange = () => {
       if (this.stopped || this.pc !== pc) return;
       if (pc.connectionState === 'failed') {
+        this.requireDirectPath();
         this.markGraceAndRecover();
       }
     };
@@ -652,11 +672,12 @@ export class StreamSession {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       if (this.stopped || this.pc !== pc) return;
+      this.requireDirectPath();
       this.sendSignaling({
         type: 'start',
         settings: this.resolvedSettings,
         ...(this.initialBandwidthKbps > 0 ? { initialBandwidthKbps: this.initialBandwidthKbps } : {}),
-        sdpOffer: offer.sdp ?? '',
+        sdpOffer: this.directUDP ? filterDirectSDP(offer.sdp ?? '') : offer.sdp ?? '',
         ...(this.sessionId ? { sessionId: this.sessionId } : {}),
         ...(this.takeover ? { takeover: true } : {}),
       });
@@ -677,9 +698,10 @@ export class StreamSession {
       const offer = await pc.createOffer({ iceRestart: true });
       await pc.setLocalDescription(offer);
       if (this.stopped || this.pc !== pc) return;
+      this.requireDirectPath();
       this.sendSignaling({
         type: 'iceRestart',
-        sdpOffer: offer.sdp ?? '',
+        sdpOffer: this.directUDP ? filterDirectSDP(offer.sdp ?? '') : offer.sdp ?? '',
         ...(this.sessionId ? { sessionId: this.sessionId } : {}),
       });
     } catch {
@@ -704,7 +726,7 @@ export class StreamSession {
       try {
         await pc.setRemoteDescription({
           type: 'answer',
-          sdp: msg.sdpAnswer,
+          sdp: this.directUDP ? filterDirectSDP(msg.sdpAnswer) : msg.sdpAnswer,
         });
       } catch {
         // The answer does not fit this peer connection, so start a clean one.
@@ -728,6 +750,7 @@ export class StreamSession {
     }
 
     if (msg.type === 'ice') {
+      if (this.directUDP && !isDirectCandidate(msg.candidate.candidate ?? '')) return;
       if (!this.hasRemoteDescription) {
         this.pendingIceCandidates.push(msg.candidate);
       } else {
@@ -739,6 +762,7 @@ export class StreamSession {
     if (msg.type === 'status') {
       switch (msg.state) {
         case 'streaming':
+          if (this.directUDP && !this.directVerified) break;
           this.graceStartedAt = null;
           this.reconnectAttempts = 0;
           this.callbacks.onStatus?.('streaming', msg.message);
@@ -752,6 +776,7 @@ export class StreamSession {
         case 'busy':
           // Wait for the user to decide; reconnecting would only ask again.
           this.awaitingUser = true;
+          this.clearDirectTimeout();
           if (this.reconnectTimer !== null) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
@@ -759,6 +784,8 @@ export class StreamSession {
           this.callbacks.onStatus?.('busy', msg.message);
           break;
         case 'ended':
+          this.finish(msg.state, this.directTimer !== null ? DIRECT_CONNECTION_FAILED : msg.message);
+          break;
         case 'error':
         case 'superseded':
           // Terminal: the server no longer has this session for us.
@@ -844,7 +871,8 @@ export class StreamSession {
     if (now - this.graceStartedAt > GRACE_WINDOW_MS) {
       this.finish(
         'error',
-        this.sessionId ? 'Reconnect grace window expired' : 'Could not reach the RPlay server',
+        this.directUDP ? DIRECT_CONNECTION_FAILED :
+          this.sessionId ? 'Reconnect grace window expired' : 'Could not reach the RPlay server',
         true,
       );
       return;
@@ -907,14 +935,45 @@ export class StreamSession {
     }, STATS_INTERVAL_MS);
   }
 
+  private requireDirectPath(): void {
+    if (!this.directUDP) return;
+    this.directVerified = false;
+    if (this.directTimer !== null) return;
+    this.directTimer = setTimeout(() => this.finish('error', DIRECT_CONNECTION_FAILED, true), GRACE_WINDOW_MS);
+  }
+
+  private clearDirectTimeout(): void {
+    if (this.directTimer !== null) clearTimeout(this.directTimer);
+    this.directTimer = null;
+  }
+
   private async pollStats(): Promise<void> {
     if (this.stopped || !this.pc) return;
+    const pc = this.pc;
 
     let report: RTCStatsReport;
     try {
-      report = await this.pc.getStats();
+      report = await pc.getStats();
     } catch {
       return;
+    }
+    if (this.stopped || this.pc !== pc) return;
+    if (this.directUDP && !this.awaitingUser && this.mediaIsFlowing()) {
+      const path = selectedDirectPath(report);
+      if (path === 'blocked') {
+        this.finish('error', DIRECT_CONNECTION_FAILED, true);
+        return;
+      }
+      if (path === 'pending') {
+        this.requireDirectPath();
+      } else if (pc.connectionState === 'connected' && !this.directVerified) {
+        this.directVerified = true;
+        this.clearDirectTimeout();
+        this.peerRebuilds = 0;
+        this.reconnectAttempts = 0;
+        this.graceStartedAt = null;
+        this.callbacks.onStatus?.('streaming');
+      }
     }
 
     const nowMs = performance.now();

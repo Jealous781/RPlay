@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionStreamState, SignalingClientMessage, StreamSettings } from '../api/types';
 import { StreamSession } from './client';
+import { DIRECT_CONNECTION_FAILED } from './direct';
 
 // Minimal stand-ins for the browser objects StreamSession drives. They record
 // what the session does and let a test move them through connection states.
@@ -26,12 +27,13 @@ class FakePeerConnection {
   signalingState = 'stable';
   closed = false;
   rollbacks = 0;
+  stats = new Map<string, object>();
   ontrack: unknown = null;
   onicecandidate: unknown = null;
   oniceconnectionstatechange: (() => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
 
-  constructor() {
+  constructor(readonly config?: RTCConfiguration) {
     FakePeerConnection.instances.push(this);
   }
   addTransceiver(): void {}
@@ -57,8 +59,8 @@ class FakePeerConnection {
     this.signalingState = 'stable';
   }
   async addIceCandidate(): Promise<void> {}
-  async getStats(): Promise<Map<string, never>> {
-    return new Map<string, never>();
+  async getStats(): Promise<Map<string, object>> {
+    return this.stats;
   }
   close(): void {
     this.closed = true;
@@ -138,7 +140,7 @@ interface Harness {
   statuses: Array<{ state: SessionStreamState; message?: string }>;
 }
 
-function createSession(): Harness {
+function createSession(directUDP = false): Harness {
   const statuses: Harness['statuses'] = [];
   const videoEl = document.createElement('video');
   videoEl.play = () => Promise.resolve();
@@ -146,6 +148,8 @@ function createSession(): Harness {
     consoleId: 'console-1',
     settings,
     videoEl,
+    directUDP,
+    iceServers: directUDP ? [{ urls: 'stun:stun.example.com:3478' }] : undefined,
     callbacks: { onStatus: (state, message) => statuses.push({ state, message }) },
   });
   return { session, statuses };
@@ -192,6 +196,51 @@ describe('StreamSession signaling', () => {
     expect(start).not.toHaveProperty('sessionId');
     expect(start).not.toHaveProperty('takeover');
     expect(h.statuses.map((s) => s.state)).toEqual(['connecting', 'streaming']);
+  });
+
+  it('ends direct-only streaming if no verified UDP pair is selected', async () => {
+    const h = createSession(true);
+    await h.session.start();
+    const socket = lastSocket();
+    const peer = lastPeer();
+    expect(peer.config?.iceServers).toEqual([{ urls: 'stun:stun.example.com:3478' }]);
+    socket.open();
+    await settle();
+    socket.receive({ type: 'answer', sdpAnswer: 'answer', sessionId: 'sess-1' });
+    await settle();
+    peer.connectionState = 'connected';
+    peer.setIce('connected');
+    socket.receive({ type: 'status', state: 'streaming' });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.statuses.some(({ state }) => state === 'streaming')).toBe(false);
+    expect(h.statuses.at(-1)).toEqual({ state: 'error', message: DIRECT_CONNECTION_FAILED });
+    expect(socket.types().at(-1)).toBe('stop');
+    expect(peer.closed).toBe(true);
+  });
+
+  it('rechecks the selected path and closes if it stops being direct', async () => {
+    const h = createSession(true);
+    await h.session.start();
+    const socket = lastSocket();
+    const peer = lastPeer();
+    socket.open();
+    await settle();
+    socket.receive({ type: 'answer', sdpAnswer: 'answer', sessionId: 'sess-1' });
+    await settle();
+    peer.stats.set('transport', { type: 'transport', selectedCandidatePairId: 'pair' });
+    peer.stats.set('pair', { type: 'candidate-pair', state: 'succeeded', localCandidateId: 'local', remoteCandidateId: 'remote' });
+    peer.stats.set('local', { type: 'local-candidate', protocol: 'udp', candidateType: 'srflx' });
+    peer.stats.set('remote', { type: 'remote-candidate', protocol: 'udp', candidateType: 'prflx' });
+    peer.connectionState = 'connected';
+    peer.setIce('connected');
+    await settle();
+    expect(h.statuses.at(-1)?.state).toBe('streaming');
+
+    peer.stats.set('remote', { type: 'remote-candidate', protocol: 'udp', candidateType: 'relay' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.statuses.at(-1)).toEqual({ state: 'error', message: DIRECT_CONNECTION_FAILED });
+    expect(socket.types().at(-1)).toBe('stop');
+    expect(peer.closed).toBe(true);
   });
 
   it('resumes quietly when only the WebSocket drops', async () => {

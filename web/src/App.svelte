@@ -315,6 +315,8 @@
   <StreamView
     consoleRecord={activeConsole}
     settings={streamSettings}
+    directUDP={health?.directUdp}
+    stunServers={health?.stunServers}
     {inputManager}
     {activeController}
     {kbmPresence}

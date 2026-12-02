@@ -41,6 +41,8 @@
   interface Props {
     consoleRecord: ConsoleRecord;
     settings: StreamSettings;
+    directUDP?: boolean;
+    stunServers?: string[];
     inputManager: InputManager;
     activeController: ActiveControllerInfo | null;
     kbmPresence: KbmPresence;
@@ -55,6 +57,8 @@
   let {
     consoleRecord,
     settings,
+    directUDP,
+    stunServers,
     inputManager,
     activeController,
     kbmPresence,
@@ -249,6 +253,8 @@
       consoleId: consoleRecord.id,
       consoleType: consoleRecord.type,
       settings,
+      directUDP,
+      iceServers: stunServers?.map((url) => ({ urls: url })),
       videoEl: el,
       canvasEl: settings.codec === 'h265' ? cEl : null,
       callbacks: {

@@ -616,6 +616,7 @@
         </span>
       </button>
 
+      {#if !health?.directUdp}
       <!-- Idle Connection Test (server ⇄ this device) -->
       <div
         class="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/50 px-4 py-3"
@@ -652,6 +653,7 @@
           {networkTest?.running ? '…' : networkTest?.result ? 'Retest' : 'Test'}
         </button>
       </div>
+      {/if}
     </section>
 
     {#if errorMessage}

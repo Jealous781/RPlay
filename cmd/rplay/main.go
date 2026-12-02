@@ -44,6 +44,8 @@ func main() {
 		dataDir         string
 		udpPort         int
 		tcpPort         int
+		stunServers     string
+		directUDP       bool
 		tailscaleIP     string
 		allowedUsers    string
 		allowAnonymous  bool
@@ -66,6 +68,8 @@ func main() {
 	flag.StringVar(&dataDir, "data-dir", envString("RPLAY_DATA_DIR", defaultDataDir()), "Directory for persisted consoles and controller profiles")
 	flag.IntVar(&udpPort, "udp-port", envInt("RPLAY_UDP_PORT", 41642), "WebRTC ICE UDP mux port")
 	flag.IntVar(&tcpPort, "tcp-port", envInt("RPLAY_TCP_PORT", 41643), "WebRTC ICE TCP mux port")
+	flag.StringVar(&stunServers, "stun-servers", envString("RPLAY_STUN_SERVERS", ""), "Comma-separated stun:host[:port] URLs for direct UDP mode")
+	flag.BoolVar(&directUDP, "direct-udp", envBool("RPLAY_DIRECT_UDP", false), "Require UDP WebRTC without relay or Tailscale media")
 	flag.StringVar(&tailscaleIP, "tailscale-ip", envString("RPLAY_TAILSCALE_IP", ""), "Explicit Tailscale 100.x IP to advertise in WebRTC ICE candidates")
 	flag.StringVar(&allowedUsers, "allowed-users", envString("RPLAY_ALLOWED_USERS", ""), "Comma-separated list of allowed Tailscale user logins")
 	flag.BoolVar(&allowAnonymous, "allow-anonymous", envBool("RPLAY_ALLOW_ANONYMOUS", false), "Serve requests that carry no Tailscale identity (local development or LAN-only use)")
@@ -137,7 +141,16 @@ func main() {
 		tcpLn     net.Listener
 	)
 
-	if tsnetMode {
+	if directUDP && (tsnetMode || strings.TrimSpace(tailscaleIP) != "") {
+		log.Fatal("--direct-udp cannot be combined with --tsnet or --tailscale-ip")
+	}
+	stunURLs := splitCSV(stunServers)
+	if directUDP != (len(stunURLs) > 0) {
+		log.Fatal("--direct-udp and at least one --stun-servers URL must be configured together")
+	}
+	if directUDP {
+		tsStatus = protocol.TailscaleStatus{Mode: "direct-udp"}
+	} else if tsnetMode {
 		stateDir := strings.TrimSpace(tsnetStateDir)
 		if stateDir == "" {
 			stateDir = filepath.Join(dataDir, "tsnet")
@@ -215,6 +228,8 @@ func main() {
 		TCPPort:     tcpPort,
 		UDPConn:     udpConn,
 		TCPListener: tcpLn,
+		DirectUDP:   directUDP,
+		STUNServers: stunURLs,
 	}, engine)
 	if err != nil {
 		if udpConn != nil {
@@ -242,6 +257,8 @@ func main() {
 		WebDir:          webDir,
 		AllowedHosts:    splitCSV(allowedHosts),
 		AllowedOrigins:  extraOrigins,
+		DirectUDP:       directUDP,
+		STUNServers:     stunURLs,
 	})
 
 	srv := &http.Server{

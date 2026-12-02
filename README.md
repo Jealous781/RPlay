@@ -218,6 +218,19 @@ Chord mode can be toggled or customized per controller inside the **Controller C
 
 ---
 
+### Browser-only access over direct UDP
+
+On the RPlay host, set `RPLAY_DIRECT_UDP=true` together with
+`RPLAY_STUN_SERVERS=stun:stun.example.com:3478`. You can specify a comma-separated
+list of UDP STUN URLs. The server passes the same list to the browser.
+
+The direct mode runs IPv4 UDP ICE, filters TCP and relay candidates, and stops
+if the browser cannot verify a selected direct pair. STUN does not guarantee a
+connection across all NATs. Pion may use a separate ephemeral UDP socket for a
+STUN-derived candidate. The host UDP mux port does not pin the STUN mapping.
+Browser HTTP speed tests and the automatic pre-stream download probe are
+disabled in this mode. Keep the PS5 Remote Play connection local to the RPlay host.
+
 ## Controller Support Matrix
 
 | Controller Family | Transport Tier | Supported Capabilities |
